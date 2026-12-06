@@ -28,12 +28,17 @@ import com.example.tvlauncher.theme.*
 
 fun LazyListScope.screensaverMainSettingsItem(
     isEnglish: Boolean,
+    isBrowserRemoved: Boolean,
+    isMediaViewerInstalled: Boolean,
+    mediaViewerStatus: String?,
     screensaverTimeoutMin: Int,
     screensaverFolder: String?,
     updateStatusMessage: String?,
     availableRelease: ReleaseInfo?,
     isCheckingUpdate: Boolean,
     onLanguageSelected: (String) -> Unit,
+    onToggleBrowserRemoved: () -> Unit,
+    onMediaViewerClick: () -> Unit,
     onScreensaverTimeoutSelected: (Int) -> Unit,
     onOpenFolderSettings: () -> Unit,
     onStartScreensaverNow: () -> Unit,
@@ -148,6 +153,46 @@ fun LazyListScope.screensaverMainSettingsItem(
         }
     }
 
+    // Removable Built-in TV Browser & MediaViewer Integration
+    item(key = "internal_browser_management") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = if (isEnglish) "TV BROWSER & MEDIA VIEWER" else "TV TARAYICISI & MEDIA VIEWER",
+                color = TextSecondary,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelSmall
+            )
+            LightweightSettingsButton(
+                text = when {
+                    isBrowserRemoved && isEnglish -> "Restore Dizdar Browser"
+                    isBrowserRemoved -> "Dizdar Browser'ı Geri Yükle"
+                    isEnglish -> "Remove Dizdar Browser (Clear Data)"
+                    else -> "Dizdar Browser'ı Kaldır (Verileri Sil)"
+                },
+                onClick = onToggleBrowserRemoved,
+                highlight = isBrowserRemoved
+            )
+            LightweightSettingsButton(
+                text = when {
+                    isMediaViewerInstalled && isEnglish -> "▶ Open Media Viewer"
+                    isMediaViewerInstalled -> "▶ Media Viewer'ı Aç"
+                    isEnglish -> "⬇ Install Media Viewer (Latest)"
+                    else -> "⬇ Media Viewer'ı İndir & Kur (Son Sürüm)"
+                },
+                onClick = onMediaViewerClick,
+                highlight = !isMediaViewerInstalled
+            )
+            if (!mediaViewerStatus.isNullOrBlank()) {
+                Text(
+                    text = mediaViewerStatus,
+                    color = AccentCyan,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+        }
+    }
+
     // Manual Update Check & About / Developer Credit
     item(key = "about_and_updates") {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -205,7 +250,7 @@ fun LazyListScope.screensaverMainSettingsItem(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "Dizdar Launcher v2.1.0",
+                            text = "Dizdar Launcher v2.2.0",
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.bodySmall

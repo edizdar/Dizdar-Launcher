@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.tvlauncher"
         minSdk = 24
         targetSdk = 36
-        versionCode = 42
-        versionName = "2.1.0"
+        versionCode = 43
+        versionName = "2.2.0"
     }
 
     buildTypes {
@@ -47,13 +47,13 @@ tasks.register("copyRenameApk") {
     doLast {
         val debugApk = File(buildDir, "outputs/apk/debug/app-debug.apk")
         if (debugApk.exists()) {
-            val destination = File(buildDir, "outputs/apk/debug/DizdarLauncher-v2.1.0.apk")
+            val destination = File(buildDir, "outputs/apk/debug/DizdarLauncher-v2.2.0.apk")
             debugApk.copyTo(destination, overwrite = true)
             println("APK kopyalandı ve yeniden adlandırıldı: ${destination.absolutePath}")
         }
         val releaseApk = File(buildDir, "outputs/apk/release/app-release-unsigned.apk")
         if (releaseApk.exists()) {
-            val destination = File(buildDir, "outputs/apk/release/DizdarLauncher-v2.1.0.apk")
+            val destination = File(buildDir, "outputs/apk/release/DizdarLauncher-v2.2.0.apk")
             releaseApk.copyTo(destination, overwrite = true)
             println("APK kopyalandı ve yeniden adlandırıldı: ${destination.absolutePath}")
         }
@@ -106,4 +106,9 @@ dependencies {
   implementation(libs.androidx.navigation3.ui)
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
+
+  // Media3 ExoPlayer (HLS / M3U8 / MP4 / IPTV native TV playback)
+  implementation("androidx.media3:media3-exoplayer:1.5.1")
+  implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+  implementation("androidx.media3:media3-ui:1.5.1")
 }

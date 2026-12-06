@@ -260,6 +260,9 @@ internal fun MainScreen(
   val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
   val availableRelease by viewModel.availableRelease.collectAsStateWithLifecycle()
   val updateStatusMessage by viewModel.updateStatusMessage.collectAsStateWithLifecycle()
+  val isBrowserRemoved by viewModel.isBrowserRemoved.collectAsStateWithLifecycle()
+  val isMediaViewerInstalled by viewModel.isMediaViewerInstalled.collectAsStateWithLifecycle()
+  val mediaViewerStatus by viewModel.mediaViewerStatus.collectAsStateWithLifecycle()
 
   val iconBoxSize = when (iconSizeSetting) {
     "small" -> 64.dp
@@ -448,6 +451,22 @@ internal fun MainScreen(
         modifier = Modifier
           .fillMaxSize()
           .background(Color.Black.copy(alpha = 0.65f))
+      )
+    } else if (backgroundType == "preset" && presetTheme == "obsidian") {
+      androidx.compose.foundation.Image(
+        painter = androidx.compose.ui.res.painterResource(id = com.example.tvlauncher.R.drawable.bg_default_obsidian),
+        contentDescription = null,
+        modifier = Modifier.fillMaxSize(),
+        contentScale = ContentScale.Crop
+      )
+      // Subtle centered Dizdar Launcher brand emblem watermark
+      androidx.compose.foundation.Image(
+        painter = androidx.compose.ui.res.painterResource(id = com.example.tvlauncher.R.drawable.ic_launcher),
+        contentDescription = null,
+        modifier = Modifier
+          .size(220.dp)
+          .align(Alignment.Center)
+          .graphicsLayer { alpha = 0.08f }
       )
     } else {
       Box(
@@ -1140,10 +1159,21 @@ internal fun MainScreen(
         screensaverFolder = screensaverFolder,
         hasStorageAccess = viewModel.hasAllFilesAccess(context),
         isEnglish = isEnglish,
+        isBrowserRemoved = isBrowserRemoved,
+        isMediaViewerInstalled = isMediaViewerInstalled,
+        mediaViewerStatus = mediaViewerStatus,
         updateStatusMessage = updateStatusMessage,
         availableRelease = availableRelease,
         isCheckingUpdate = isCheckingUpdate,
         onLanguageSelected = { viewModel.setAppLanguage(it) },
+        onToggleBrowserRemoved = {
+          if (isBrowserRemoved) {
+            viewModel.restoreInternalBrowser(context)
+          } else {
+            viewModel.removeInternalBrowser(context)
+          }
+        },
+        onMediaViewerClick = { viewModel.openOrInstallMediaViewer(context) },
         onScreensaverTimeoutSelected = { viewModel.setScreensaverTimeout(it) },
         onRequestStoragePermission = { viewModel.launchAllFilesAccessSettings(context) },
         onCheckUpdates = { viewModel.checkForUpdates(context) },
@@ -2347,10 +2377,15 @@ fun LauncherSettingsDrawer(
   screensaverFolder: String? = null,
   hasStorageAccess: Boolean = true,
   isEnglish: Boolean = false,
+  isBrowserRemoved: Boolean = false,
+  isMediaViewerInstalled: Boolean = false,
+  mediaViewerStatus: String? = null,
   updateStatusMessage: String? = null,
   availableRelease: ReleaseInfo? = null,
   isCheckingUpdate: Boolean = false,
   onLanguageSelected: (String) -> Unit = {},
+  onToggleBrowserRemoved: () -> Unit = {},
+  onMediaViewerClick: () -> Unit = {},
   onScreensaverTimeoutSelected: (Int) -> Unit = {},
   onRequestStoragePermission: () -> Unit = {},
   onCheckUpdates: () -> Unit = {},
@@ -3064,12 +3099,17 @@ fun LauncherSettingsDrawer(
               // Lightweight Screensaver, Language, Update Check & About
               screensaverMainSettingsItem(
                 isEnglish = isEnglish,
+                isBrowserRemoved = isBrowserRemoved,
+                isMediaViewerInstalled = isMediaViewerInstalled,
+                mediaViewerStatus = mediaViewerStatus,
                 screensaverTimeoutMin = screensaverTimeoutMin,
                 screensaverFolder = screensaverFolder,
                 updateStatusMessage = updateStatusMessage,
                 availableRelease = availableRelease,
                 isCheckingUpdate = isCheckingUpdate,
                 onLanguageSelected = onLanguageSelected,
+                onToggleBrowserRemoved = onToggleBrowserRemoved,
+                onMediaViewerClick = onMediaViewerClick,
                 onScreensaverTimeoutSelected = onScreensaverTimeoutSelected,
                 onOpenFolderSettings = {
                   try { closeButtonFocusRequester.requestFocus() } catch (_: Exception) {}

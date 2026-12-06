@@ -3,6 +3,9 @@ package com.example.tvlauncher.data
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ResolveInfo
+import androidx.core.content.ContextCompat
+import com.example.tvlauncher.R
+import com.example.tvlauncher.browser.BrowserPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -146,6 +149,23 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
       }
     }
     
+    // Add built-in removable Dizdar Browser unless user removed it
+    if (!BrowserPrefs.isBrowserRemoved(context)) {
+      val browserIcon = ContextCompat.getDrawable(context, R.drawable.ic_launcher)
+      if (browserIcon != null) {
+        appInfos.add(
+          AppInfo(
+            label = "Dizdar Browser",
+            packageName = BrowserPrefs.VIRTUAL_PACKAGE,
+            activityName = "com.example.tvlauncher.browser.TvBrowserActivity",
+            icon = browserIcon,
+            banner = null,
+            cardBackgroundColor = 0xFF0E2A47.toInt()
+          )
+        )
+      }
+    }
+
     return appInfos.sortedWith { a, b -> 
       a.label.lowercase(Locale.getDefault()).compareTo(b.label.lowercase(Locale.getDefault()))
     }

@@ -9,6 +9,8 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.tvlauncher.browser.BrowserPrefs
+import com.example.tvlauncher.browser.TvBrowserActivity
 import com.example.tvlauncher.data.AppInfo
 import com.example.tvlauncher.data.DataRepository
 import com.example.tvlauncher.data.ReleaseInfo
@@ -216,6 +218,15 @@ class MainScreenViewModel(
   private val _updateStatusMessage = MutableStateFlow<String?>(null)
   val updateStatusMessage: StateFlow<String?> = _updateStatusMessage
 
+  private val _isBrowserRemoved = MutableStateFlow(BrowserPrefs.isBrowserRemoved(context))
+  val isBrowserRemoved: StateFlow<Boolean> = _isBrowserRemoved
+
+  private val _isMediaViewerInstalled = MutableStateFlow(UpdateChecker.isPackageInstalled(context, UpdateChecker.MEDIA_VIEWER_PACKAGE))
+  val isMediaViewerInstalled: StateFlow<Boolean> = _isMediaViewerInstalled
+
+  private val _mediaViewerStatus = MutableStateFlow<String?>(null)
+  val mediaViewerStatus: StateFlow<String?> = _mediaViewerStatus
+
   fun isAccessibilityServiceEnabled(context: Context): Boolean {
     try {
       val componentName = android.content.ComponentName(context, "com.example.tvlauncher.services.LauncherAccessibilityService")
@@ -239,6 +250,7 @@ class MainScreenViewModel(
     val isSystemDefault = isDefaultLauncher(context)
     val isAccessibilityEnabled = isAccessibilityServiceEnabled(context)
     _isDefaultLauncherState.value = isSystemDefault || isAccessibilityEnabled
+    _isMediaViewerInstalled.value = UpdateChecker.isPackageInstalled(context, UpdateChecker.MEDIA_VIEWER_PACKAGE)
   }
 
   init {
@@ -250,8 +262,24 @@ class MainScreenViewModel(
     }
   }
 
-  val uiState: StateFlow<MainScreenUiState> = combine(_allApps, _favorites, _customOrder, _sortType, _hiddenApps) { apps, favs, order, sort, hidden ->
-    val visibleApps = apps.filter { !hidden.contains(it.packageName) }
+  val uiState: StateFlow<MainScreenUiState> = combine(
+    combine(_allApps, _favorites, _customOrder, _sortType, _hiddenApps) { apps, favs, order, sort, hidden ->
+      arrayOf(apps, favs, order, sort, hidden)
+    },
+    _isBrowserRemoved
+  ) { base, browserRemoved ->
+    @Suppress("UNCHECKED_CAST")
+    val apps = base[0] as List<AppInfo>
+    @Suppress("UNCHECKED_CAST")
+    val order = base[2] as List<String>
+    val sort = base[3] as String
+    @Suppress("UNCHECKED_CAST")
+    val hidden = base[4] as Set<String>
+
+    val visibleApps = apps.filter { app ->
+      !hidden.contains(app.packageName) &&
+        !(browserRemoved && app.packageName == BrowserPrefs.VIRTUAL_PACKAGE)
+    }
     if (visibleApps.isEmpty() && apps.isNotEmpty()) {
       Success(emptyList())
     } else if (apps.isEmpty()) {
@@ -277,6 +305,76 @@ class MainScreenViewModel(
     }
   }.catch { emit(MainScreenUiState.Error(it)) }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MainScreenUiState.Loading)
+
+  fun removeInternalBrowser(ctx: Context) {
+    BrowserPrefs.removeBrowser(ctx)
+    _isBrowserRemoved.value = true
+    val isEn = _appLanguage.value == "en"
+    Toast.makeText(
+      ctx,
+      if (isEn) "Dizdar Browser removed and all browser data cleared." else "Dizdar Browser kaldırıldı ve tüm tarayıcı verileri silindi.",
+      Toast.LENGTH_LONG
+    ).show()
+  }
+
+  fun openOrInstallMediaViewer(ctx: Context) {
+    val isEn = _appLanguage.value == "en"
+    val pm = ctx.packageManager
+    val launchIntent = pm.getLeanbackLaunchIntentForPackage(UpdateChecker.MEDIA_VIEWER_PACKAGE)
+      ?: pm.getLaunchIntentForPackage(UpdateChecker.MEDIA_VIEWER_PACKAGE)
+    if (launchIntent != null) {
+      launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      ctx.startActivity(launchIntent)
+      return
+    }
+
+    // Not installed -> download latest release directly from edizdar/MediaViewer
+    viewModelScope.launch {
+      _mediaViewerStatus.value = if (isEn) "Fetching latest Media Viewer..." else "Media Viewer son sürüm alınıyor..."
+      val releaseRes = UpdateChecker.fetchLatestReleaseApk(UpdateChecker.MEDIA_VIEWER_REPO, isEn)
+      releaseRes.fold(
+        onSuccess = { (tag, apkUrl) ->
+          _mediaViewerStatus.value = if (isEn) "Downloading Media Viewer ($tag)..." else "Media Viewer indiriliyor ($tag)..."
+          val installRes = UpdateChecker.downloadAndInstallApk(ctx, apkUrl)
+          installRes.fold(
+            onSuccess = {
+              _mediaViewerStatus.value = if (isEn) "Opening installer..." else "Kurulum ekranı açılıyor..."
+            },
+            onFailure = { err ->
+              _mediaViewerStatus.value = if (isEn) "Download error: ${err.localizedMessage}" else "İndirme hatası: ${err.localizedMessage}"
+            }
+          )
+        },
+        onFailure = { err ->
+          _mediaViewerStatus.value = err.localizedMessage
+        }
+      )
+    }
+  }
+
+  fun restoreInternalBrowser(ctx: Context) {
+    BrowserPrefs.restoreBrowser(ctx)
+    _isBrowserRemoved.value = false
+    if (_allApps.value.none { it.packageName == BrowserPrefs.VIRTUAL_PACKAGE }) {
+      val icon = androidx.core.content.ContextCompat.getDrawable(ctx, com.example.tvlauncher.R.drawable.ic_launcher)
+      if (icon != null) {
+        _allApps.value = _allApps.value + AppInfo(
+          label = "Dizdar Browser",
+          packageName = BrowserPrefs.VIRTUAL_PACKAGE,
+          activityName = "com.example.tvlauncher.browser.TvBrowserActivity",
+          icon = icon,
+          banner = null,
+          cardBackgroundColor = 0xFF0E2A47.toInt()
+        )
+      }
+    }
+    val isEn = _appLanguage.value == "en"
+    Toast.makeText(
+      ctx,
+      if (isEn) "Dizdar Browser restored." else "Dizdar Browser geri yüklendi.",
+      Toast.LENGTH_SHORT
+    ).show()
+  }
 
   fun setScreensaverTimeout(minutes: Int) {
     _screensaverTimeoutMin.value = minutes
@@ -600,6 +698,10 @@ class MainScreenViewModel(
   }
 
   fun uninstallApp(context: Context, packageName: String) {
+    if (packageName == BrowserPrefs.VIRTUAL_PACKAGE) {
+      removeInternalBrowser(context)
+      return
+    }
     try {
       val intent = Intent(Intent.ACTION_DELETE).apply {
         data = Uri.parse("package:$packageName")
@@ -612,6 +714,17 @@ class MainScreenViewModel(
   }
 
   fun launchApp(context: Context, app: AppInfo) {
+    if (app.packageName == BrowserPrefs.VIRTUAL_PACKAGE) {
+      try {
+        val intent = Intent(context, TvBrowserActivity::class.java).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+      } catch (e: Exception) {
+        Toast.makeText(context, "Tarayıcı başlatılamadı: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+      }
+      return
+    }
     try {
       val pm = context.packageManager
       // Try to get Leanback launch intent first
@@ -1029,6 +1142,7 @@ class MainScreenViewModel(
     if (input.id == "virtual_usb") {
       val pm = context.packageManager
       val packagesToTry = listOf(
+        UpdateChecker.MEDIA_VIEWER_PACKAGE,
         "org.videolan.vlc",
         "com.android.providers.downloads.ui",
         "com.google.android.documentsui",
@@ -1142,6 +1256,7 @@ class MainScreenViewModel(
     val pm = context.packageManager
     
     val commonPackages = listOf(
+      UpdateChecker.MEDIA_VIEWER_PACKAGE,
       "org.videolan.vlc",
       "com.mxtech.videoplayer.ad",
       "com.mxtech.videoplayer.pro",
