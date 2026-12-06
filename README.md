@@ -1,102 +1,81 @@
-# Dizdar Lancher: Android TV Launcher
+<p align="center">
+  <img src="app/src/main/res/drawable/ic_launcher.png" alt="Dizdar Launcher Logo" width="110" />
+</p>
 
-Sade, hızlı ve gereksiz içeriklerden arındırılmış Android TV launcher.
+<h1 align="center">Dizdar Launcher (v2.1.0)</h1>
 
-## Özellikler
+<p align="center">
+  <strong>Android TV, Google TV ve Android Box cihazlar için ultra hafif, reklamsız, hızlı ve modern başlatıcı (Launcher)</strong><br/>
+  <em>Ultra-lightweight, ad-free, fast, and modern home launcher for Android TV, Google TV, and Android Box devices</em>
+</p>
 
-- Reklamsız ve sade ana ekran
-- Büyük saat ve tarih görünümü
-- Uygulama ızgara düzeni
-- Manuel veya alfabetik uygulama sıralaması
-- Izgara sütun sayısı ayarı
-- Tema ve arka plan seçenekleri
-- HDMI ve TV giriş kaynaklarına hızlı erişim
-- Kumanda ile kolay kullanım
+<p align="center">
+  <a href="#türkçe">🇹🇷 Türkçe</a> •
+  <a href="#english">🇬🇧 English</a> •
+  <a href="https://github.com/edizdar/Dizdar-Launcher/releases/latest">⬇️ İndir / Download (v2.1.0)</a>
+</p>
 
-  ## APK İndir
-
-[⬇️ Dizdar Lancher APK İndir]  (https://github.com/edizdar/Dizdar-Launcher/releases))
-
-## Kurulum
-
-1. Releases bölümünden APK dosyasını indirin.
-2. APK dosyasını Android TV cihazınıza aktarın.
-3. Bilinmeyen kaynaklardan yüklemeye izin verin.
-4. APK’yı kurun.
-5. Launcher olarak seçin.
-
-## İndirme
-
-APK dosyasını Releases bölümünden indirebilirsiniz.
-
-## Kurulum Rehberi
-
-Detaylı kurulum, ADB bağlantısı ve varsayılan launcher yapma adımları için:
-
-[Kurulum Rehberini Aç](https://www.eroldizdar.tr/p/android-tv-icin-sade-hzl-ve-kullansl.html)
-
-GitHub projenizin **README.md** dosyasında veya projenin tanıtımında kullanabileceğiniz, hem Türkçe hem de İngilizce olarak hazırlanmış, emojilerle zenginleştirilmiş profesyonel özellik yazısı aşağıdadır:
+<p align="center">
+  <img src="t4.png" alt="Dizdar Launcher TV Home Screen" width="820" />
+</p>
 
 ---
 
-# 📺 Dizdar TV Launcher
+<a name="türkçe"></a>
+## 🇹🇷 Türkçe
 
-Android TV ve TV Box cihazları için özel olarak tasarlanmış, ultra akıcı, yüksek özelleştirilebilirliğe sahip, modern ve lüks görünümlü bir ana ekran (launcher) uygulamasıdır.
+### Neden Dizdar Launcher?
+Dizdar Launcher, reklam ve öneri karmaşasıyla yavaşlayan standart Android TV / Google TV arayüzlerinin yerine geçmek üzere tasarlanmış, **sıfır arka plan yüküne sahip**, kumanda (D-pad) odaklı ve modern bir TV başlatıcısıdır.
 
-## 🚀 Öne Çıkan Özellikler / Highlighted Features
+### Öne Çıkan Özellikler (`v2.1.0`)
+- **Evrensel Cihaz Uyumluluğu (Android 7.0 – 16):** Android TV, Google TV, Xiaomi Mi Box/TV, Sony, Philips, TCL, Vestel, Arçelik, Beko, Nvidia Shield, Fire TV ve tüm Amlogic/Rockchip Android Box cihazlarla tam uyumludur.
+- **Stok Launcher Kalkanı (Zero Flash):** Android'in `stopAppSwitches()` 5 saniye kilidini ve yeni Google TV güncellemelerini aşan akıllı erişilebilirlik yönlendirmesi + `TYPE_ACCESSIBILITY_OVERLAY` geçiş kalkanı sayesinde HOME tuşuna basıldığında stok launcher araya girmez.
+- **Dizin Seçimli Hafif Ekran Koruyucu:**
+  - Yerleşik **Dahili Depolama & USB D-pad Dizin Gezgini** ile harici dosya yöneticisine ihtiyaç duymadan cihazdaki herhangi bir fotoğraf klasörünü seçip bellek dostu slayt gösterisi başlatabilirsiniz.
+  - Dizin seçilmezse OLED yanmasını önleyen, belirli aralıklarla konum değiştiren saf siyah saat ekran koruyucu devreye girer (`Kapalı / 2 / 5 / 10 / 15 dk`).
+- **Çift Dil Desteği (TR / EN):** Launcher Ayarları'ndan tek tıkla **Türkçe** ve **İngilizce** arasında geçiş yapabilirsiniz.
+- **Kişiselleştirilebilir Arayüz:** 6–11 sütunlu ızgara düzeni, 4 farklı ikon boyutu, favori uygulamalar satırı, manuel sürükle/taşı sıralama, uygulama gizleme, 5 hazır tema, özel degrade renk seçici ve özel duvar kağıdı.
+- **TV Araçları:** HDMI/TV giriş kaynakları çekmecesi, ekran yansıtma kılavuzu, tek tıkla RAM/CPU temizliği ve USB bellek algılama.
+- **Uygulama İçi Güncelleme Kontrolü:** Arka planda hiç kaynak tüketmeden, sadece siz istediğinizde GitHub Releases üzerinden yeni sürümü kontrol edip indirip kurabilirsiniz.
 
-### 🇹🇷 Türkçe Tanıtım
-
-#### 🎨 Lüks ve Dinamik Tasarım
-*   **Ambient Glow (Ortam Işığı Efekti):** Ekranın köşelerinden süzülen yumuşak neon ışıklar ile premium akıllı TV görünümü.
-*   **Hazır Temalar:** Tek dokunuşla geçiş yapabileceğiniz Obsidian, Midnight, Emerald, Sunset ve Crimson temaları.
-*   **Özel Gradyan Arkaplan:** Renk paletinden başlangıç ve bitiş renklerini seçerek kendi degrade arkaplanınızı oluşturun.
-*   **Kişisel Fotoğraf Desteği:** Galeri veya dosya yöneticisinden seçtiğiniz herhangi bir görseli arkaplan olarak ayarlama imkanı.
-
-#### ⚙️ Gelişmiş Özelleştirme Seçenekleri
-*   **Esnek Izgara Yapısı:** Ekran boyutunuza göre 7 ila 11 sütun arasında dinamik yerleşim düzeni.
-*   **İkon Boyut Ayarı:** Küçük, Standart, Büyük ve Çok Büyük seçenekleriyle ikonlarınızı göz zevkinize göre ayarlayın.
-*   **Özel Sıralama Modu (D-pad):** Uygulamaların üzerine uzun basarak kumanda yön tuşlarıyla (Sağ/Sol/Yukarı/Aşağı) sürükleyip yerlerini manuel olarak değiştirin.
-*   **Favori Uygulamalar:** Sık kullandığınız uygulamaları en üstte özel bir şeritte listeleyin.
-*   **Uygulama Gizleme:** Görünmesini istemediğiniz sistem uygulamalarını veya özel uygulamaları gizleyin.
-
-#### 🔌 TV ve Bağlantı Araçları
-*   **Giriş Kaynakları Çekmecesi:** HDMI 1, HDMI 2, TV ve AV gibi giriş kaynakları arasında kumanda ile hızlıca geçiş yapın.
-*   **USB Otomatik Algılama:** TV'ye bir USB bellek takıldığında otomatik olarak medya/dosya yöneticisini açma önerisi sunan akıllı diyalog.
-*   **Ekran Yansıtma Kılavuzu:** Telefon veya bilgisayar ekranını TV'ye kablosuz yansıtmak (Miracast/Cast) için yerleşik rehber ve hızlı kısayollar.
-
-#### 🛠️ Stabilite ve Performans (Hata Geçirmezlik)
-*   **RAM ve CPU Temizliği:** Arka planda çalışan gereksiz işlemleri sonlandırarak TV'nizi tek tıkla hızlandırın.
-*   **Çökme Koruması (Crash-Proof):** Bozuk paket manifestoları veya bellek hatası (OOM) veren uygulama ikonları için güvenli yedekleme (fallback) mekanizmaları.
-*   **Hayalet Tıklama Engeli (Ghost Click Protection):** Cihaz açılışında veya uygulamalar arası geçişte yanlışlıkla tetiklenen istenmeyen uygulama açılmalarını önleyen tuş doğrulama sistemi.
-*   **Gelişmiş Odak Yönetimi:** TV kumandasının hiçbir koşulda donmamasını ve odak kaybı yaşamamasını sağlayan otomatik odak kurtarma algoritmaları.
-*   **Erişilebilirlik Servisi:** TV kumandanızın Home (Ana Sayfa) tuşuna basıldığında otomatik olarak Dizdar Launcher'ın açılmasını sağlayan kararlı arka plan servisi.
+### Kurulum ve Kullanım Kılavuzu
+1. [Son Sürüm (v2.1.0) APK](https://github.com/edizdar/Dizdar-Launcher/releases/latest) dosyasını indirin ve TV/Box cihazınıza kurun.
+2. Uygulamayı açtığınızda üstte beliren **"Varsayılan Yap"** uyarısına (veya *Launcher Ayarları → Dizdar Launcher'ı Varsayılan Yap*) tıklayın.
+3. TV Ayarları → **Erişilebilirlik (Accessibility)** menüsünden **Dizdar Launcher** servisini **AÇIK** konuma getirin.
+   - *Android 13+ cihazlarda "Kısıtlanmış Ayar" uyarısı çıkarsa: Ayarlar → Uygulamalar → Dizdar Launcher → Kısıtlanmış ayarlara izin ver.*
+4. Herhangi bir uygulama kartı üzerinde **OK tuşuna uzun basarak** (veya **MENU** tuşuyla) *Favorilere Ekle, Taşı, Uygulama Bilgisi, Kaldır* menüsüne erişebilirsiniz.
+5. **Launcher Ayarları → Ekran Koruyucu → Fotoğraf Dizini** yolundan dahili depolama veya USB bellekteki fotoğraf klasörünüzü seçebilirsiniz.
 
 ---
 
-### 🇬🇧 English Description
+<a name="english"></a>
+## 🇬🇧 English
 
-#### 🎨 Luxury & Dynamic UI/UX
-*   **Ambient Glow:** Soft, pulsing neon backdrop light reflecting off the screen corners for a premium smart TV look.
-*   **Preset Premium Themes:** Toggle between obsidian, midnight, emerald, sunset, and crimson aesthetics with a single click.
-*   **Custom Gradient Background:** Design your own look by picking custom start and end colors from a vibrant color wheel.
-*   **Custom Photo Wallpapers:** Select and crop any image from your local storage/gallery to use as your TV background.
+### Why Dizdar Launcher?
+Dizdar Launcher is an **ultra-lightweight, zero-background-bloat**, D-pad-first launcher designed to replace cluttered, ad-heavy stock Android TV and Google TV home screens.
 
-#### ⚙️ Advanced Customization
-*   **Flexible Grid Layouts:** Configure your home screen grid between 7 to 11 columns on the fly.
-*   **App Icon Sizing:** Adjust icon scale sizes (Small, Standard, Large, Extra Large) according to your preferences.
-*   **Manual D-pad App Sorting:** Long-press any app card and use your remote's arrow keys to easily reorganize your apps.
-*   **Favorite Apps Row:** Pin your most frequently accessed apps to a dedicated, high-priority row.
-*   **App Hiding Manager:** Clean up your interface by hiding system tools, pre-installed bloatware, or private applications.
+### Key Features (`v2.1.0`)
+- **Universal TV & Box Compatibility (Android 7.0 – 16):** Works seamlessly across Android TV, Google TV, Xiaomi Mi Box/TV, Sony, Philips, TCL, Hisense, Nvidia Shield, Fire TV, and generic Amlogic/Rockchip Android Boxes.
+- **Stock Launcher Shield:** Combines `PendingIntent` (with Android 14–16 BAL support), smart retry, boot-reconnect check, and a `TYPE_ACCESSIBILITY_OVERLAY` transition shield so the stock launcher never flashes in front of you.
+- **Folder-Based Photo & OLED Screensaver:**
+  - Includes a built-in **Internal Storage & USB D-pad Folder Browser** (works even on Google TV / Android TV devices without a system file picker) for lightweight downsampled photo slideshows.
+  - Automatically falls back to a burn-in safe pure-black OLED clock screensaver (`Off / 2m / 5m / 10m / 15m`).
+- **Bilingual UI (TR / EN):** Switch cleanly between Turkish and English inside Launcher Settings.
+- **Deep Customization:** 6–11 grid columns, 4 icon sizes, Favorites row, manual D-pad app reordering, hide apps, 5 curated themes, custom gradient color picker, and custom wallpaper support.
+- **TV Utilities:** HDMI/TV Inputs drawer, Screen Mirroring guide, one-click RAM/cache cleaner, and USB drive detection.
+- **On-Demand GitHub Update Checker:** Zero background overhead — check for new releases manually from Settings and install directly.
 
-#### 🔌 TV & Connectivity Utilities
-*   **TV Inputs Drawer:** Instantly slide out a sleek right-drawer panel to switch between HDMI 1, HDMI 2, AV, or Tuner.
-*   **Smart USB Detection:** Automatically detects newly mounted USB drives and prompts you to launch your favorite media player or file manager.
-*   **Wireless Screen Mirroring Guide:** Integrated shortcuts and guides for easy Google Cast / Miracast connectivity.
+### Quick Setup
+1. Download and install the latest APK from [GitHub Releases](https://github.com/edizdar/Dizdar-Launcher/releases/latest).
+2. Open Dizdar Launcher and select **"Set as Default"** (or *Launcher Settings → Set Dizdar Launcher as Default*).
+3. Enable **Dizdar Launcher** under Android TV **Settings → Accessibility**.
+   - *On Android 13+, if "Restricted Setting" appears, go to Settings → Apps → Dizdar Launcher → Allow restricted settings.*
+4. **Long-press OK** (or press **MENU**) on any app card for *Favorite, Move, App Info, or Uninstall*.
 
-#### 🛠️ Reliability & Performance Optimizations
-*   **RAM & CPU Cleaner:** Wipe cache and kill inactive background processes with a single click to boost system performance.
-*   **Crash-Proof Architecture:** Safe Package Manager queries protected by fallback routines to prevent crashes caused by corrupted third-party app manifests.
-*   **Ghost Click Protection:** Key-event validation that prevents accidental app launches (e.g., YouTube opening unexpectedly on TV startup).
-*   **Smart Focus Recovery:** TV D-pad focus recovery algorithm ensures you never experience navigation lock-ups, even when returning from system settings.
-*   **Accessibility Home Override:** Stable background service mapping the Home key back to Dizdar Launcher without root.
+---
+
+## 👨‍💻 Geliştirici & Lisans / Developer & License
+
+- **Geliştirici / Developer:** **Erol Dizdar**
+- **Web Sitesi / Website:** [https://www.eroldizdar.tr](https://www.eroldizdar.tr)
+- **Lisans / License:** [MIT License](LICENSE) — © 2026 Erol Dizdar

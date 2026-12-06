@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Dizdar Launcher</string>
+    <string name="accessibility_description">Kumanda üzerindeki Home tuşuna basıldığında Dizdar Launcher\'ın varsayılan başlatıcı olarak açılmasını sağlar.</string>
+</resources>
