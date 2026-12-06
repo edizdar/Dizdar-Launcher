@@ -15,6 +15,24 @@ data class TrashEntry(
     val originalName: String
 )
 
+data class StorageCategoryStat(
+    val id: String,
+    val label: String,
+    val icon: String,
+    val fileCount: Int,
+    val totalBytes: Long
+)
+
+data class StorageAnalysisReport(
+    val totalBytes: Long,
+    val usedBytes: Long,
+    val freeBytes: Long,
+    val scannedFilesCount: Int,
+    val scannedTotalBytes: Long,
+    val categories: List<StorageCategoryStat>,
+    val largestFiles: List<File>
+)
+
 object FileOperationsHelper {
 
     private fun getTrashDir(): File {
@@ -261,5 +279,97 @@ object FileOperationsHelper {
         }
         roots.forEach { walk(it, 0) }
         return all.sortedByDescending { it.length() }.take(limit)
+    }
+
+    fun analyzeStorage(roots: List<File>, topLimit: Int = 25): StorageAnalysisReport {
+        val imgExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+        val vidExts = setOf("mp4", "mkv", "avi", "webm", "mov", "m3u8", "m3u", "ts", "flv")
+        val musExts = setOf("mp3", "wav", "flac", "aac", "ogg", "m4a")
+        val docExts = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "json", "xml")
+        val zipExts = setOf("zip", "rar", "7z", "tar", "gz")
+        val apkExts = setOf("apk")
+
+        var imgC = 0; var imgB = 0L
+        var vidC = 0; var vidB = 0L
+        var musC = 0; var musB = 0L
+        var docC = 0; var docB = 0L
+        var zipC = 0; var zipB = 0L
+        var apkC = 0; var apkB = 0L
+        var othC = 0; var othB = 0L
+        var totalCount = 0
+        var totalScanned = 0L
+
+        val largest = mutableListOf<File>()
+        val visited = HashSet<String>()
+
+        fun walk(dir: File, depth: Int) {
+            if (depth > 6 || !dir.exists() || !dir.isDirectory || !dir.canRead()) return
+            val canon = runCatching { dir.canonicalPath }.getOrNull() ?: return
+            if (!visited.add(canon)) return
+            val name = dir.name
+            if (depth > 0 && (name.startsWith(".") || name.equals("Android", ignoreCase = true))) return
+            val children = dir.listFiles() ?: return
+            for (child in children) {
+                if (child.isDirectory) {
+                    walk(child, depth + 1)
+                } else if (child.isFile) {
+                    val len = child.length().coerceAtLeast(0L)
+                    totalCount++
+                    totalScanned += len
+                    when (child.extension.lowercase()) {
+                        in imgExts -> { imgC++; imgB += len }
+                        in vidExts -> { vidC++; vidB += len }
+                        in musExts -> { musC++; musB += len }
+                        in docExts -> { docC++; docB += len }
+                        in zipExts -> { zipC++; zipB += len }
+                        in apkExts -> { apkC++; apkB += len }
+                        else -> { othC++; othB += len }
+                    }
+                    if (len > 1024L * 100L) {
+                        largest.add(child)
+                        if (largest.size >= 1000) {
+                            largest.sortByDescending { it.length() }
+                            if (largest.size > topLimit) largest.subList(topLimit, largest.size).clear()
+                        }
+                    }
+                }
+            }
+        }
+
+        roots.forEach { walk(it, 0) }
+
+        var diskTotal = 0L
+        var diskFree = 0L
+        val statVisited = HashSet<String>()
+        for (r in roots) {
+            val canon = runCatching { r.canonicalPath }.getOrNull() ?: continue
+            if (!statVisited.add(canon)) continue
+            try {
+                val st = StatFs(canon)
+                diskTotal += st.blockCountLong * st.blockSizeLong
+                diskFree += st.availableBlocksLong * st.blockSizeLong
+            } catch (_: Exception) {}
+        }
+        val diskUsed = (diskTotal - diskFree).coerceAtLeast(0L)
+
+        val categories = listOf(
+            StorageCategoryStat("images", "Resimler", "🖼", imgC, imgB),
+            StorageCategoryStat("videos", "Videolar", "🎬", vidC, vidB),
+            StorageCategoryStat("music", "Müzik", "🎵", musC, musB),
+            StorageCategoryStat("docs", "Belgeler", "📄", docC, docB),
+            StorageCategoryStat("zip", "Sıkıştırılmış", "🗜", zipC, zipB),
+            StorageCategoryStat("apks", "APK'lar", "📦", apkC, apkB),
+            StorageCategoryStat("other", "Diğer Dosyalar", "📁", othC, othB)
+        )
+
+        return StorageAnalysisReport(
+            totalBytes = diskTotal,
+            usedBytes = diskUsed,
+            freeBytes = diskFree,
+            scannedFilesCount = totalCount,
+            scannedTotalBytes = totalScanned,
+            categories = categories,
+            largestFiles = largest.sortedByDescending { it.length() }.take(topLimit)
+        )
     }
 }

@@ -15,6 +15,7 @@ import com.example.tvlauncher.files.FileManagerPrefs
 import com.example.tvlauncher.files.TvFileManagerActivity
 import com.example.tvlauncher.data.AppInfo
 import com.example.tvlauncher.data.DataRepository
+import com.example.tvlauncher.data.GitHubApkApp
 import com.example.tvlauncher.data.ReleaseInfo
 import com.example.tvlauncher.data.UpdateChecker
 import com.example.tvlauncher.ui.main.MainScreenUiState.Success
@@ -232,6 +233,20 @@ class MainScreenViewModel(
   private val _mediaViewerStatus = MutableStateFlow<String?>(null)
   val mediaViewerStatus: StateFlow<String?> = _mediaViewerStatus
 
+  private val _githubApps = MutableStateFlow<List<GitHubApkApp>>(emptyList())
+  val githubApps: StateFlow<List<GitHubApkApp>> = _githubApps
+
+  private val _isLoadingGithubApps = MutableStateFlow(false)
+  val isLoadingGithubApps: StateFlow<Boolean> = _isLoadingGithubApps
+
+  private val _githubAppsStatus = MutableStateFlow<String?>(null)
+  val githubAppsStatus: StateFlow<String?> = _githubAppsStatus
+
+  private val _downloadingGithubRepo = MutableStateFlow<String?>(null)
+  val downloadingGithubRepo: StateFlow<String?> = _downloadingGithubRepo
+
+  private var silentUpdateChecked = false
+
   fun isAccessibilityServiceEnabled(context: Context): Boolean {
     try {
       val componentName = android.content.ComponentName(context, "com.example.tvlauncher.services.LauncherAccessibilityService")
@@ -340,14 +355,15 @@ class MainScreenViewModel(
     _isFileManagerRemoved.value = false
     if (_allApps.value.none { it.packageName == FileManagerPrefs.VIRTUAL_PACKAGE }) {
       val icon = androidx.core.content.ContextCompat.getDrawable(ctx, com.example.tvlauncher.R.drawable.ic_dizdar_files)
+      val banner = androidx.core.content.ContextCompat.getDrawable(ctx, com.example.tvlauncher.R.drawable.banner_dizdar_files)
       if (icon != null) {
         _allApps.value = _allApps.value + AppInfo(
           label = "Dizdar Dosya",
           packageName = FileManagerPrefs.VIRTUAL_PACKAGE,
           activityName = "com.example.tvlauncher.files.TvFileManagerActivity",
           icon = icon,
-          banner = null,
-          cardBackgroundColor = 0xFF0D2E23.toInt()
+          banner = banner,
+          cardBackgroundColor = 0xFF071A1C.toInt()
         )
       }
     }
@@ -377,7 +393,7 @@ class MainScreenViewModel(
       releaseRes.fold(
         onSuccess = { (tag, apkUrl) ->
           _mediaViewerStatus.value = if (isEn) "Downloading Media Viewer ($tag)..." else "Media Viewer indiriliyor ($tag)..."
-          val installRes = UpdateChecker.downloadAndInstallApk(ctx, apkUrl)
+          val installRes = UpdateChecker.downloadAndInstallApk(ctx, apkUrl, "MediaViewer-update.apk")
           installRes.fold(
             onSuccess = {
               _mediaViewerStatus.value = if (isEn) "Opening installer..." else "Kurulum ekranı açılıyor..."
@@ -399,13 +415,14 @@ class MainScreenViewModel(
     _isBrowserRemoved.value = false
     if (_allApps.value.none { it.packageName == BrowserPrefs.VIRTUAL_PACKAGE }) {
       val icon = androidx.core.content.ContextCompat.getDrawable(ctx, com.example.tvlauncher.R.drawable.ic_dizdar_browser)
+      val banner = androidx.core.content.ContextCompat.getDrawable(ctx, com.example.tvlauncher.R.drawable.banner_dizdar_browser)
       if (icon != null) {
         _allApps.value = _allApps.value + AppInfo(
           label = "Dizdar Browser",
           packageName = BrowserPrefs.VIRTUAL_PACKAGE,
           activityName = "com.example.tvlauncher.browser.TvBrowserActivity",
           icon = icon,
-          banner = null,
+          banner = banner,
           cardBackgroundColor = 0xFF0B223D.toInt()
         )
       }
@@ -436,6 +453,62 @@ class MainScreenViewModel(
     val normalized = if (lang == "en") "en" else "tr"
     _appLanguage.value = normalized
     sharedPrefs.edit().putString("app_language", normalized).apply()
+  }
+
+  fun checkForUpdatesSilently(ctx: Context) {
+    if (silentUpdateChecked || _isCheckingUpdate.value) return
+    silentUpdateChecked = true
+    val isEn = _appLanguage.value == "en"
+    viewModelScope.launch {
+      val result = UpdateChecker.checkLatestRelease(ctx, isEn)
+      result.onSuccess { release ->
+        if (release.isUpdateAvailable) {
+          _availableRelease.value = release
+        }
+      }
+    }
+  }
+
+  fun loadGithubApkApps(forceRefresh: Boolean = false) {
+    if (_isLoadingGithubApps.value) return
+    if (!forceRefresh && _githubApps.value.isNotEmpty()) return
+    val isEn = _appLanguage.value == "en"
+    viewModelScope.launch {
+      _isLoadingGithubApps.value = true
+      _githubAppsStatus.value = if (isEn) "Fetching APK apps from GitHub..." else "GitHub'daki APK uygulamaları taranıyor..."
+      val result = UpdateChecker.fetchDeveloperApkApps("edizdar", isEn)
+      _isLoadingGithubApps.value = false
+      result.fold(
+        onSuccess = { list ->
+          _githubApps.value = list
+          _githubAppsStatus.value = if (list.isEmpty()) {
+            if (isEn) "No APK releases found." else "İndirilebilir APK sürümü bulunamadı."
+          } else null
+        },
+        onFailure = { err ->
+          _githubAppsStatus.value = err.localizedMessage
+        }
+      )
+    }
+  }
+
+  fun installGithubApkApp(ctx: Context, app: GitHubApkApp) {
+    if (_downloadingGithubRepo.value != null) return
+    val isEn = _appLanguage.value == "en"
+    viewModelScope.launch {
+      _downloadingGithubRepo.value = app.repoName
+      _githubAppsStatus.value = if (isEn) "Downloading ${app.displayName} (${app.versionTag})..." else "${app.displayName} (${app.versionTag}) indiriliyor..."
+      val res = UpdateChecker.downloadAndInstallApk(ctx, app.apkUrl, app.apkName)
+      _downloadingGithubRepo.value = null
+      res.fold(
+        onSuccess = {
+          _githubAppsStatus.value = if (isEn) "Opening installer for ${app.displayName}..." else "${app.displayName} için kurulum açılıyor..."
+        },
+        onFailure = { err ->
+          _githubAppsStatus.value = if (isEn) "Download failed: ${err.localizedMessage}" else "İndirme hatası: ${err.localizedMessage}"
+        }
+      )
+    }
   }
 
   fun checkForUpdates(ctx: Context) {
@@ -728,9 +801,18 @@ class MainScreenViewModel(
   }
 
   fun openAppInfo(context: Context, packageName: String) {
+    val targetPkg = if (
+      packageName == BrowserPrefs.VIRTUAL_PACKAGE ||
+      packageName == FileManagerPrefs.VIRTUAL_PACKAGE ||
+      packageName == UpdateChecker.DIZDAR_STORE_VIRTUAL_PACKAGE
+    ) {
+      context.packageName
+    } else {
+      packageName
+    }
     try {
       val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-        data = Uri.parse("package:$packageName")
+        data = Uri.parse("package:$targetPkg")
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       context.startActivity(intent)
@@ -746,6 +828,16 @@ class MainScreenViewModel(
     }
     if (packageName == FileManagerPrefs.VIRTUAL_PACKAGE) {
       removeInternalFileManager(context)
+      return
+    }
+    if (packageName == UpdateChecker.DIZDAR_STORE_VIRTUAL_PACKAGE) {
+      toggleAppVisibility(packageName)
+      val isEn = _appLanguage.value == "en"
+      Toast.makeText(
+        context,
+        if (isEn) "Dizdar Store hidden. Restore anytime from Settings > Hide Apps." else "Dizdar Mağaza gizlendi. Ayarlar > Uygulamaları Gizle bölümünden geri getirebilirsiniz.",
+        Toast.LENGTH_LONG
+      ).show()
       return
     }
     try {

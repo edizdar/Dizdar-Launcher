@@ -1,0 +1,78 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <!-- Full-Bleed Obsidian-Violet Gradient -->
+    <path android:pathData="M0,0h320v180h-320z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="320"
+                android:endY="180"
+                android:type="linear">
+                <item android:color="#28144C" android:offset="0.0" />
+                <item android:color="#150C2B" android:offset="0.55" />
+                <item android:color="#090616" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft Violet Ambient Glow -->
+    <path
+        android:fillColor="#28A855F7"
+        android:pathData="M160,10a82,82 0 1,0 0,164a82,82 0 1,0 0,-164z" />
+
+    <!-- Subtle Decorative Accent Lines -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#A855F7"
+        android:strokeAlpha="0.18"
+        android:strokeWidth="2.5"
+        android:pathData="M-10,152 Q160,108 330,152" />
+
+    <!-- Store Bag Handle -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="7.5"
+        android:strokeLineCap="round"
+        android:pathData="M136,58 v-10 a24,24 0 0,1 48,0 v10" />
+
+    <!-- Large Glossy Store Bag Body -->
+    <path android:pathData="M108,56 h104 a10,10 0 0,1 10,9 l6,76 a14,14 0 0,1 -14,15 h-108 a14,14 0 0,1 -14,-15 l6,-76 a10,10 0 0,1 10,-9 z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="100"
+                android:startY="56"
+                android:endX="220"
+                android:endY="156"
+                android:type="linear">
+                <item android:color="#9333EA" android:offset="0.0" />
+                <item android:color="#6366F1" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Top Highlight Strip on Bag -->
+    <path
+        android:fillColor="#38FFFFFF"
+        android:pathData="M108,56 h104 a10,10 0 0,1 10,9 l1,11 h-126 l1,-11 a10,10 0 0,1 10,-9 z" />
+
+    <!-- Crisp Download Arrow Inside Bag -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="8.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M160,84 v38 M142,106 l18,18 l18,-18" />
+
+    <!-- Cyan Bottom Tray -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M136,134 h48 a4,4 0 0,1 0,8 h-48 a4,4 0 0,1 0,-8 z" />
+</vector>

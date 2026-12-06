@@ -153,6 +153,7 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
     // Add built-in removable Dizdar Browser unless user removed it
     if (!BrowserPrefs.isBrowserRemoved(context)) {
       val browserIcon = ContextCompat.getDrawable(context, R.drawable.ic_dizdar_browser)
+      val browserBanner = ContextCompat.getDrawable(context, R.drawable.banner_dizdar_browser)
       if (browserIcon != null) {
         appInfos.add(
           AppInfo(
@@ -160,7 +161,7 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
             packageName = BrowserPrefs.VIRTUAL_PACKAGE,
             activityName = "com.example.tvlauncher.browser.TvBrowserActivity",
             icon = browserIcon,
-            banner = null,
+            banner = browserBanner,
             cardBackgroundColor = 0xFF0B223D.toInt()
           )
         )
@@ -170,6 +171,7 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
     // Add built-in removable Dizdar Dosya (TV File Manager) unless user removed it
     if (!FileManagerPrefs.isRemoved(context)) {
       val filesIcon = ContextCompat.getDrawable(context, R.drawable.ic_dizdar_files)
+      val filesBanner = ContextCompat.getDrawable(context, R.drawable.banner_dizdar_files)
       if (filesIcon != null) {
         appInfos.add(
           AppInfo(
@@ -177,11 +179,27 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
             packageName = FileManagerPrefs.VIRTUAL_PACKAGE,
             activityName = "com.example.tvlauncher.files.TvFileManagerActivity",
             icon = filesIcon,
-            banner = null,
-            cardBackgroundColor = 0xFF0D2E23.toInt()
+            banner = filesBanner,
+            cardBackgroundColor = 0xFF071A1C.toInt()
           )
         )
       }
+    }
+
+    // Add built-in Erol Dizdar Apps (GitHub APK Store) shortcut directly on the home screen
+    val storeIcon = ContextCompat.getDrawable(context, R.drawable.ic_dizdar_store)
+    val storeBanner = ContextCompat.getDrawable(context, R.drawable.banner_dizdar_store)
+    if (storeIcon != null) {
+      appInfos.add(
+        AppInfo(
+          label = "Dizdar Mağaza",
+          packageName = UpdateChecker.DIZDAR_STORE_VIRTUAL_PACKAGE,
+          activityName = "internal.store",
+          icon = storeIcon,
+          banner = storeBanner,
+          cardBackgroundColor = 0xFF160E2E.toInt()
+        )
+      )
     }
 
     return appInfos.sortedWith { a, b -> 

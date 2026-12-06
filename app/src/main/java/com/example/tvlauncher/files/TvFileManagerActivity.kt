@@ -86,7 +86,7 @@ class TvFileManagerActivity : ComponentActivity() {
 
 private enum class ClipboardMode { COPY, CUT }
 private enum class FileSortMode(val label: String) { NAME("Ad"), SIZE("Boyut"), DATE("Tarih") }
-private enum class FileManagerView { DASHBOARD, BROWSER, TRASH, REMOTE, BLUETOOTH }
+private enum class FileManagerView { DASHBOARD, BROWSER, TRASH, REMOTE, BLUETOOTH, ANALYSIS }
 
 private enum class QuickCategory(val label: String, val extensions: Set<String>) {
     IMAGES("Resimler", setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")),
@@ -97,6 +97,13 @@ private enum class QuickCategory(val label: String, val extensions: Set<String>)
     APKS("Tüm APK'lar", setOf("apk")),
     ANALYSIS("Depolama Analizi (En Büyük Dosyalar)", emptySet())
 }
+
+private data class NavState(
+    val view: FileManagerView,
+    val category: QuickCategory?,
+    val dir: File,
+    val isGrid: Boolean
+)
 
 private data class DashboardTile(
     val id: String,
@@ -119,6 +126,7 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
     var refreshTrigger by remember { mutableStateOf(0) }
     var entries by remember { mutableStateOf<List<File>>(emptyList()) }
     var trashEntries by remember { mutableStateOf<List<TrashEntry>>(emptyList()) }
+    var analysisReport by remember { mutableStateOf<StorageAnalysisReport?>(null) }
     var isScanning by remember { mutableStateOf(false) }
 
     var isSelectionMode by remember { mutableStateOf(false) }
@@ -199,6 +207,14 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
 
     LaunchedEffect(activeView, currentDir, activeCategory, sortMode, refreshTrigger) {
         when (activeView) {
+            FileManagerView.ANALYSIS -> {
+                isScanning = true
+                analysisReport = withContext(Dispatchers.IO) {
+                    val roots = storageRoots.map { File(it.second) }
+                    FileOperationsHelper.analyzeStorage(roots)
+                }
+                isScanning = false
+            }
             FileManagerView.TRASH -> {
                 trashEntries = withContext(Dispatchers.IO) { FileOperationsHelper.listTrash() }
             }
@@ -235,14 +251,39 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
         }
     }
 
+    val navStack = remember { mutableStateListOf<NavState>() }
+
+    fun navigateTo(
+        view: FileManagerView,
+        category: QuickCategory? = null,
+        dir: File = currentDir,
+        grid: Boolean = isGridView
+    ) {
+        val sameDestination = activeView == view &&
+            activeCategory == category &&
+            currentDir.absolutePath == dir.absolutePath &&
+            isGridView == grid
+        if (!sameDestination) {
+            navStack.add(NavState(activeView, activeCategory, currentDir, isGridView))
+            if (navStack.size > 30) navStack.removeAt(0)
+        }
+        isSelectionMode = false
+        selectedPaths = emptySet()
+        activeView = view
+        activeCategory = category
+        currentDir = dir
+        isGridView = grid
+    }
+
     fun goHomeDashboard() {
+        navStack.clear()
         isSelectionMode = false
         selectedPaths = emptySet()
         activeCategory = null
         activeView = FileManagerView.DASHBOARD
     }
 
-    BackHandler(enabled = true) {
+    fun navigateBack() {
         when {
             previewImageFile != null -> previewImageFile = null
             selectedFileForMenu != null -> selectedFileForMenu = null
@@ -253,22 +294,20 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                 isSelectionMode = false
                 selectedPaths = emptySet()
             }
-            activeView == FileManagerView.TRASH || activeView == FileManagerView.REMOTE || activeView == FileManagerView.BLUETOOTH -> goHomeDashboard()
-            activeView == FileManagerView.BROWSER -> {
-                if (activeCategory != null) {
-                    goHomeDashboard()
-                } else {
-                    val parent = currentDir.parentFile
-                    val isAtRoot = storageRoots.any { it.second == currentDir.absolutePath }
-                    if (!isAtRoot && parent != null && parent.canRead() && parent.absolutePath != "/" && parent.absolutePath != "/storage") {
-                        currentDir = parent
-                    } else {
-                        goHomeDashboard()
-                    }
-                }
+            navStack.isNotEmpty() -> {
+                val prev = navStack.removeAt(navStack.lastIndex)
+                activeView = prev.view
+                activeCategory = prev.category
+                currentDir = prev.dir
+                isGridView = prev.isGrid
             }
+            activeView != FileManagerView.DASHBOARD -> goHomeDashboard()
             else -> onClose()
         }
+    }
+
+    BackHandler(enabled = true) {
+        navigateBack()
     }
 
     fun openFile(file: File, forceExternal: Boolean = false) {
@@ -426,58 +465,46 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                     storageRoots.forEach { (label, path) ->
                         val summary = if (path == internalRoot.absolutePath) internalSummary else FileOperationsHelper.getStorageSummary(path)
                         add(DashboardTile("root_$path", label, summary, "💾", Color(0xFFFF5252)) {
-                            activeCategory = null
-                            currentDir = File(path)
-                            activeView = FileManagerView.BROWSER
+                            navigateTo(FileManagerView.BROWSER, category = null, dir = File(path))
                         })
                     }
                     add(DashboardTile("apks", "Tüm APK'lar", "", "📦", Color(0xFFFF9100)) {
-                        activeCategory = QuickCategory.APKS
-                        activeView = FileManagerView.BROWSER
+                        navigateTo(FileManagerView.BROWSER, category = QuickCategory.APKS)
                     })
                     add(DashboardTile("downloads", "İndirilenler", "", "⬇", Color(0xFF40C4FF)) {
                         val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) ?: internalRoot
                         if (!dl.exists()) dl.mkdirs()
-                        activeCategory = null
-                        currentDir = dl
-                        activeView = FileManagerView.BROWSER
+                        navigateTo(FileManagerView.BROWSER, category = null, dir = dl)
                     })
                     add(DashboardTile("cloud", "Bulut Sürücü", "Drive / OneDrive", "☁", Color(0xFF2979FF)) {
                         showCloudDialog = true
                     })
                     add(DashboardTile("remote", "Uzaktan Yönetim", "Web & FTP", "📡", Color(0xFFAB47BC)) {
-                        activeView = FileManagerView.REMOTE
+                        navigateTo(FileManagerView.REMOTE)
                     })
-                    add(DashboardTile("analysis", "Analiz", "Büyük Dosyalar", "📊", Color(0xFF00E676)) {
-                        activeCategory = QuickCategory.ANALYSIS
-                        activeView = FileManagerView.BROWSER
+                    add(DashboardTile("analysis", "Analiz", "Kategori & Boyut", "📊", Color(0xFF00E676)) {
+                        navigateTo(FileManagerView.ANALYSIS)
                     })
                     add(DashboardTile("images", "Resimler", "", "🖼", Color(0xFFFFAB40)) {
-                        activeCategory = QuickCategory.IMAGES
-                        isGridView = true
-                        activeView = FileManagerView.BROWSER
+                        navigateTo(FileManagerView.BROWSER, category = QuickCategory.IMAGES, grid = true)
                     })
                     add(DashboardTile("videos", "Videolar", "", "🎬", Color(0xFF29B6F6)) {
-                        activeCategory = QuickCategory.VIDEOS
-                        activeView = FileManagerView.BROWSER
+                        navigateTo(FileManagerView.BROWSER, category = QuickCategory.VIDEOS)
                     })
                     add(DashboardTile("music", "Müzik", "", "🎵", Color(0xFFCE93D8)) {
-                        activeCategory = QuickCategory.MUSIC
-                        activeView = FileManagerView.BROWSER
+                        navigateTo(FileManagerView.BROWSER, category = QuickCategory.MUSIC)
                     })
                     add(DashboardTile("docs", "Belgeler", "", "📄", Color(0xFFEF5350)) {
-                        activeCategory = QuickCategory.DOCUMENTS
-                        activeView = FileManagerView.BROWSER
+                        navigateTo(FileManagerView.BROWSER, category = QuickCategory.DOCUMENTS)
                     })
                     add(DashboardTile("zip", "Sıkıştırılmış", "ZIP / RAR / 7Z", "🗜", Color(0xFF42A5F5)) {
-                        activeCategory = QuickCategory.ARCHIVES
-                        activeView = FileManagerView.BROWSER
+                        navigateTo(FileManagerView.BROWSER, category = QuickCategory.ARCHIVES)
                     })
                     add(DashboardTile("bluetooth", "Bluetooth", "Al & Gönder", "📶", Color(0xFF448AFF)) {
-                        activeView = FileManagerView.BLUETOOTH
+                        navigateTo(FileManagerView.BLUETOOTH)
                     })
                     add(DashboardTile("trash", "Geri Dönüşüm", "Çöp Kutusu", "🗑", Color(0xFF90A4AE)) {
-                        activeView = FileManagerView.TRASH
+                        navigateTo(FileManagerView.TRASH)
                     })
                 }
 
@@ -639,11 +666,7 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                                 text = "💾 $label",
                                 highlight = isActive,
                                 onClick = {
-                                    isSelectionMode = false
-                                    selectedPaths = emptySet()
-                                    activeCategory = null
-                                    currentDir = File(path)
-                                    activeView = FileManagerView.BROWSER
+                                    navigateTo(FileManagerView.BROWSER, category = null, dir = File(path))
                                 }
                             )
                         }
@@ -662,8 +685,7 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                             Triple("🎵 Müzik", QuickCategory.MUSIC, null),
                             Triple("📄 Belgeler", QuickCategory.DOCUMENTS, null),
                             Triple("🗜 Sıkıştırılmış", QuickCategory.ARCHIVES, null),
-                            Triple("📦 Tüm APK'lar", QuickCategory.APKS, null),
-                            Triple("📊 Analiz", QuickCategory.ANALYSIS, null)
+                            Triple("📦 Tüm APK'lar", QuickCategory.APKS, null)
                         )
                         items(sideCategories.size) { i ->
                             val (label, cat, _) = sideCategories[i]
@@ -672,12 +694,19 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                                 text = label,
                                 highlight = isActive,
                                 onClick = {
-                                    isSelectionMode = false
-                                    selectedPaths = emptySet()
-                                    activeCategory = cat
-                                    if (cat == QuickCategory.IMAGES) isGridView = true
-                                    activeView = FileManagerView.BROWSER
+                                    navigateTo(
+                                        FileManagerView.BROWSER,
+                                        category = cat,
+                                        grid = if (cat == QuickCategory.IMAGES) true else isGridView
+                                    )
                                 }
+                            )
+                        }
+                        item {
+                            FileActionButton(
+                                text = "📊 Analiz",
+                                highlight = activeView == FileManagerView.ANALYSIS,
+                                onClick = { navigateTo(FileManagerView.ANALYSIS) }
                             )
                         }
                         item {
@@ -688,11 +717,7 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                                 highlight = isActive,
                                 onClick = {
                                     if (!dl.exists()) dl.mkdirs()
-                                    isSelectionMode = false
-                                    selectedPaths = emptySet()
-                                    activeCategory = null
-                                    currentDir = dl
-                                    activeView = FileManagerView.BROWSER
+                                    navigateTo(FileManagerView.BROWSER, category = null, dir = dl)
                                 }
                             )
                         }
@@ -709,14 +734,14 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                             FileActionButton(
                                 text = "📡 Web & FTP",
                                 highlight = activeView == FileManagerView.REMOTE,
-                                onClick = { activeView = FileManagerView.REMOTE }
+                                onClick = { navigateTo(FileManagerView.REMOTE) }
                             )
                         }
                         item {
                             FileActionButton(
                                 text = "📶 Bluetooth",
                                 highlight = activeView == FileManagerView.BLUETOOTH,
-                                onClick = { activeView = FileManagerView.BLUETOOTH }
+                                onClick = { navigateTo(FileManagerView.BLUETOOTH) }
                             )
                         }
                         item {
@@ -729,7 +754,7 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                             FileActionButton(
                                 text = "🗑 Geri Dönüşüm",
                                 highlight = activeView == FileManagerView.TRASH,
-                                onClick = { activeView = FileManagerView.TRASH }
+                                onClick = { navigateTo(FileManagerView.TRASH) }
                             )
                         }
                     }
@@ -740,18 +765,208 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                     when (activeView) {
                         FileManagerView.DASHBOARD -> {}
 
+                        FileManagerView.ANALYSIS -> {
+                            val report = analysisReport
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("DEPOLAMA ANALİZİ", color = AccentCyan, fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleLarge)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FileActionButton(text = "↻ Yenile", modifier = Modifier.wrapContentWidth(), onClick = { refreshTrigger++ })
+                                        FileActionButton(text = "⌂ Ana Sayfa", highlight = true, modifier = Modifier.wrapContentWidth(), onClick = { goHomeDashboard() })
+                                    }
+                                }
+
+                                if (isScanning || report == null) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            CircularProgressIndicator(color = AccentCyan)
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Text("Depolama ve kategoriler analiz ediliyor...", color = TextSecondary)
+                                        }
+                                    }
+                                } else {
+                                    val usedFraction = if (report.totalBytes > 0L) (report.usedBytes.toFloat() / report.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                                    val usedPct = (usedFraction * 100).toInt()
+
+                                    // Disk Usage Summary Card
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = Color(0xFF121A30),
+                                        border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text(
+                                                    text = "Dolu: ${LocalWifiFileServer.formatBytes(report.usedBytes)} / ${LocalWifiFileServer.formatBytes(report.totalBytes)} (%$usedPct)",
+                                                    color = TextPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.bodyMedium
+                                                )
+                                                Text(
+                                                    text = "Boş: ${LocalWifiFileServer.formatBytes(report.freeBytes)}  •  ${report.scannedFilesCount} dosya (${LocalWifiFileServer.formatBytes(report.scannedTotalBytes)})",
+                                                    color = AccentCyan,
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(8.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(Color(0x28FFFFFF))
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxHeight()
+                                                        .fillMaxWidth(usedFraction)
+                                                        .background(if (usedPct > 85) Color(0xFFFF5252) else AccentCyan)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Split: Left = Categories Breakdown, Right = Largest Files
+                                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
+                                        // Categories Breakdown
+                                        Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("KATEGORİ DAĞILIMI", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            val catColors = mapOf(
+                                                "images" to Color(0xFFFFAB40),
+                                                "videos" to Color(0xFF29B6F6),
+                                                "music" to Color(0xFFCE93D8),
+                                                "docs" to Color(0xFFEF5350),
+                                                "zip" to Color(0xFF42A5F5),
+                                                "apks" to Color(0xFFFF9100),
+                                                "other" to Color(0xFF90A4AE)
+                                            )
+                                            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+                                                items(report.categories.size) { idx ->
+                                                    val cat = report.categories[idx]
+                                                    val frac = if (report.scannedTotalBytes > 0L) (cat.totalBytes.toFloat() / report.scannedTotalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                                                    val accent = catColors[cat.id] ?: AccentCyan
+                                                    var isFocused by remember { mutableStateOf(false) }
+                                                    Surface(
+                                                        onClick = {
+                                                            val targetCat = when (cat.id) {
+                                                                "images" -> QuickCategory.IMAGES
+                                                                "videos" -> QuickCategory.VIDEOS
+                                                                "music" -> QuickCategory.MUSIC
+                                                                "docs" -> QuickCategory.DOCUMENTS
+                                                                "zip" -> QuickCategory.ARCHIVES
+                                                                "apks" -> QuickCategory.APKS
+                                                                else -> null
+                                                            }
+                                                            if (targetCat != null) {
+                                                                navigateTo(
+                                                                    FileManagerView.BROWSER,
+                                                                    category = targetCat,
+                                                                    grid = if (targetCat == QuickCategory.IMAGES) true else isGridView
+                                                                )
+                                                            } else {
+                                                                navigateTo(FileManagerView.BROWSER, category = null, dir = internalRoot)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.fillMaxWidth().onFocusChanged { isFocused = it.isFocused },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = if (isFocused) CardBgFocused else SearchBarBg,
+                                                        border = BorderStroke(if (isFocused) 1.5.dp else 1.dp, if (isFocused) AccentCyan else Color(0x18FFFFFF))
+                                                    ) {
+                                                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                                Text("${cat.icon} ${cat.label}", color = if (isFocused) AccentCyan else TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                                                                Text("${cat.fileCount} dosya  •  ${LocalWifiFileServer.formatBytes(cat.totalBytes)}", color = accent, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                                                            }
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .height(4.dp)
+                                                                    .clip(RoundedCornerShape(2.dp))
+                                                                    .background(Color(0x22FFFFFF))
+                                                            ) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .fillMaxHeight()
+                                                                        .fillMaxWidth(frac)
+                                                                        .background(accent)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Largest Files List
+                                        Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("EN BÜYÜK DOSYALAR (${report.largestFiles.size})", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            if (report.largestFiles.isEmpty()) {
+                                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    Text("Büyük dosya bulunamadı.", color = TextSecondary)
+                                                }
+                                            } else {
+                                                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+                                                    items(report.largestFiles.size, key = { report.largestFiles[it].absolutePath }) { idx ->
+                                                        val f = report.largestFiles[idx]
+                                                        var isFocused by remember { mutableStateOf(false) }
+                                                        Surface(
+                                                            onClick = { openFile(f) },
+                                                            modifier = Modifier.fillMaxWidth().onFocusChanged { isFocused = it.isFocused },
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            color = if (isFocused) CardBgFocused else SearchBarBg,
+                                                            border = BorderStroke(if (isFocused) 1.5.dp else 1.dp, if (isFocused) AccentCyan else Color(0x18FFFFFF))
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                                    Text(fileEmoji(f), fontSize = 16.sp)
+                                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                                    Column {
+                                                                        Text(f.name, color = if (isFocused) AccentCyan else TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                        Text(f.parentFile?.name ?: "", color = TextSecondary, fontSize = 10.sp, maxLines = 1)
+                                                                    }
+                                                                }
+                                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                                    Text(LocalWifiFileServer.formatBytes(f.length()), color = Color(0xFFFFAB40), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                                                                    FileActionButton(text = "⋮", modifier = Modifier.wrapContentWidth(), onClick = { selectedFileForMenu = f })
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
             FileManagerView.BLUETOOTH -> {
                 @Suppress("DEPRECATION")
                 val btAdapter = remember(refreshTrigger) { runCatching { BluetoothAdapter.getDefaultAdapter() }.getOrNull() }
                 val hasBtConnect = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
                     ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                val hasBtScan = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
                 val btEnabled = remember(btAdapter, refreshTrigger) { runCatching { btAdapter?.isEnabled == true }.getOrDefault(false) }
                 val btName = remember(btAdapter, hasBtConnect, refreshTrigger) {
                     if (!hasBtConnect) "İzin gerekli"
                     else runCatching { btAdapter?.name ?: "Android TV" }.getOrDefault("Android TV")
                 }
-                val btDiscoverable = remember(btAdapter, hasBtConnect, refreshTrigger) {
-                    if (!hasBtConnect) false
+                val btDiscoverable = remember(btAdapter, hasBtScan, refreshTrigger) {
+                    if (!hasBtScan) false
                     else runCatching { btAdapter?.scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE }.getOrDefault(false)
                 }
                 val bondedDevices = remember(btAdapter, hasBtConnect, refreshTrigger) {
@@ -824,25 +1039,21 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                                         )
                                         val dir = candidates.firstOrNull { it.exists() && it.isDirectory }
                                             ?: File(internalRoot, "bluetooth").apply { mkdirs() }
-                                        activeCategory = null
-                                        currentDir = dir
-                                        activeView = FileManagerView.BROWSER
+                                        navigateTo(FileManagerView.BROWSER, category = null, dir = dir)
                                     }
                                 )
                                 FileActionButton(
                                     text = "📤 Bu Cihazdan Dosya Gönder",
                                     onClick = {
-                                        activeCategory = null
-                                        currentDir = internalRoot
+                                        navigateTo(FileManagerView.BROWSER, category = null, dir = internalRoot)
                                         isSelectionMode = true
                                         selectedPaths = emptySet()
-                                        activeView = FileManagerView.BROWSER
                                         Toast.makeText(context, "Göndermek istediğiniz dosyaları seçip 'Paylaş' butonuna basın.", Toast.LENGTH_LONG).show()
                                     }
                                 )
                                 FileActionButton(
                                     text = "📡 Wi-Fi / FTP ile Hızlı Transfer",
-                                    onClick = { activeView = FileManagerView.REMOTE }
+                                    onClick = { navigateTo(FileManagerView.REMOTE) }
                                 )
                                 FileActionButton(
                                     text = "⚙ Sistem Bluetooth Ayarları",
@@ -1131,20 +1342,9 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                         ) {
                             FileActionButton(text = "⌂ Ana Sayfa", highlight = true, modifier = Modifier.wrapContentWidth(), onClick = { goHomeDashboard() })
                             FileActionButton(
-                                text = "↑ Üst",
+                                text = "← Geri",
                                 modifier = Modifier.wrapContentWidth(),
-                                onClick = {
-                                    if (activeCategory != null) {
-                                        goHomeDashboard()
-                                    } else {
-                                        val p = currentDir.parentFile
-                                        if (p != null && p.canRead() && p.absolutePath != "/" && p.absolutePath != "/storage") {
-                                            currentDir = p
-                                        } else {
-                                            goHomeDashboard()
-                                        }
-                                    }
-                                }
+                                onClick = { navigateBack() }
                             )
                             Text(
                                 text = activeCategory?.label ?: currentDir.absolutePath,
@@ -1210,7 +1410,7 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                                 Surface(
                                     onClick = {
                                         if (isSelectionMode) toggleSelect(file)
-                                        else if (file.isDirectory) { activeCategory = null; currentDir = file }
+                                        else if (file.isDirectory) { navigateTo(FileManagerView.BROWSER, category = null, dir = file) }
                                         else openFile(file)
                                     },
                                     modifier = Modifier
@@ -1302,7 +1502,7 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                                 Surface(
                                     onClick = {
                                         if (isSelectionMode) toggleSelect(file)
-                                        else if (file.isDirectory) { activeCategory = null; currentDir = file }
+                                        else if (file.isDirectory) { navigateTo(FileManagerView.BROWSER, category = null, dir = file) }
                                         else openFile(file)
                                     },
                                     modifier = Modifier
@@ -1608,20 +1808,30 @@ private fun TvFileManagerScreen(onClose: () -> Unit) {
                 ) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("BULUT DEPOLAMA", color = AccentCyan, fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "Kurulu uygulama varsa doğrudan açılır; yoksa ekstra SDK/sunucu yükü olmadan yerleşik tarayıcıyla güvenli oturum açılır.",
+                            color = TextSecondary,
+                            style = MaterialTheme.typography.labelSmall
+                        )
                         listOf(
-                            "Google Drive" to "https://drive.google.com",
-                            "Microsoft OneDrive" to "https://onedrive.live.com",
-                            "Dropbox" to "https://www.dropbox.com",
-                            "Yandex Disk" to "https://disk.yandex.com"
-                        ).forEach { (name, url) ->
-                            FileActionButton(text = "☁ $name", onClick = {
+                            Triple("Google Drive", "com.google.android.apps.docs", "https://drive.google.com"),
+                            Triple("Microsoft OneDrive", "com.microsoft.skydrive", "https://onedrive.live.com"),
+                            Triple("Dropbox", "com.dropbox.android", "https://www.dropbox.com"),
+                            Triple("Yandex Disk", "ru.yandex.disk", "https://disk.yandex.com")
+                        ).forEach { (name, pkg, url) ->
+                            val installedIntent = remember(pkg) { context.packageManager.getLaunchIntentForPackage(pkg) }
+                            val suffix = if (installedIntent != null) " (Uygulama)" else " (Web)"
+                            FileActionButton(text = "☁ $name$suffix", onClick = {
                                 showCloudDialog = false
-                                runCatching {
-                                    context.startActivity(Intent(context, TvBrowserActivity::class.java).apply {
-                                        putExtra("initial_url", url)
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    })
-                                }.onFailure { Toast.makeText(context, "Dizdar Browser etkin değil.", Toast.LENGTH_SHORT).show() }
+                                if (installedIntent != null) {
+                                    runCatching { context.startActivity(installedIntent) }
+                                } else {
+                                    runCatching {
+                                        context.startActivity(Intent(context, TvBrowserActivity::class.java).apply {
+                                            putExtra("initial_url", url)
+                                        })
+                                    }.onFailure { Toast.makeText(context, "Dizdar Browser etkin değil.", Toast.LENGTH_SHORT).show() }
+                                }
                             })
                         }
                         FileActionButton(text = "Kapat", onClick = { showCloudDialog = false })

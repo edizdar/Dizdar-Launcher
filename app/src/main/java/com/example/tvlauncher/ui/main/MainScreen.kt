@@ -47,9 +47,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import com.example.tvlauncher.data.AppInfo
 import com.example.tvlauncher.data.DefaultDataRepository
+import com.example.tvlauncher.data.GitHubApkApp
 import com.example.tvlauncher.data.ReleaseInfo
+import com.example.tvlauncher.data.UpdateChecker
 import com.example.tvlauncher.theme.*
 import com.example.tvlauncher.ui.main.components.OledScreensaverOverlay
+import com.example.tvlauncher.ui.main.components.githubApkAppsSection
 import com.example.tvlauncher.ui.main.components.screensaverFolderSection
 import com.example.tvlauncher.ui.main.components.screensaverMainSettingsItem
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -264,6 +267,16 @@ internal fun MainScreen(
   val isFileManagerRemoved by viewModel.isFileManagerRemoved.collectAsStateWithLifecycle()
   val isMediaViewerInstalled by viewModel.isMediaViewerInstalled.collectAsStateWithLifecycle()
   val mediaViewerStatus by viewModel.mediaViewerStatus.collectAsStateWithLifecycle()
+  val githubApps by viewModel.githubApps.collectAsStateWithLifecycle()
+  val isLoadingGithubApps by viewModel.isLoadingGithubApps.collectAsStateWithLifecycle()
+  val githubAppsStatus by viewModel.githubAppsStatus.collectAsStateWithLifecycle()
+  val downloadingGithubRepo by viewModel.downloadingGithubRepo.collectAsStateWithLifecycle()
+  var updateBannerDismissed by remember { mutableStateOf(false) }
+
+  // One-shot non-blocking startup update notification check (zero background polling)
+  LaunchedEffect(Unit) {
+    viewModel.checkForUpdatesSilently(context)
+  }
 
   val iconBoxSize = when (iconSizeSetting) {
     "small" -> 64.dp
@@ -281,6 +294,7 @@ internal fun MainScreen(
   var isSortEditMode by remember { mutableStateOf(false) }
   var movingAppPackageName by remember { mutableStateOf<String?>(null) }
   var showLauncherSettingsDialog by remember { mutableStateOf(false) }
+  var initialSettingsSection by remember { mutableStateOf("main") }
   var selectedApp by remember { mutableStateOf<AppInfo?>(null) }
   var showOptionsDialog by remember { mutableStateOf(false) }
   var showPhotoChooserDialog by remember { mutableStateOf(false) }
@@ -552,7 +566,12 @@ internal fun MainScreen(
           )
 
           LauncherSettingsButton(
-            onSettingsClick = { if (isClickEnabled) showLauncherSettingsDialog = true },
+            onSettingsClick = {
+              if (isClickEnabled) {
+                initialSettingsSection = "main"
+                showLauncherSettingsDialog = true
+              }
+            },
             modifier = Modifier.focusProperties { canFocus = !showLauncherSettingsDialog && !showInputsDialog && !showOptionsDialog }
           )
 
@@ -560,6 +579,76 @@ internal fun MainScreen(
             onSettingsClick = { viewModel.launchSettings(context) },
             modifier = Modifier.focusProperties { canFocus = !showLauncherSettingsDialog && !showInputsDialog && !showOptionsDialog }
           )
+        }
+      }
+
+      // Update Available Notification Banner (shown only when a newer GitHub Release exists)
+      val updateRel = availableRelease
+      if (updateRel != null && updateRel.isUpdateAvailable && !updateBannerDismissed) {
+        var isUpdateBtnFocused by remember { mutableStateOf(false) }
+        var isDismissBtnFocused by remember { mutableStateOf(false) }
+        Surface(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp),
+          shape = RoundedCornerShape(12.dp),
+          color = Color(0x2200E5FF),
+          border = BorderStroke(1.dp, AccentCyan)
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = if (isEnglish) "New Dizdar Launcher Update: v${updateRel.versionName}" else "Yeni Dizdar Launcher Güncellemesi: v${updateRel.versionName}",
+                color = AccentCyan,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.bodyMedium
+              )
+              if (!updateStatusMessage.isNullOrBlank()) {
+                Text(
+                  text = updateStatusMessage ?: "",
+                  color = TextSecondary,
+                  style = MaterialTheme.typography.labelSmall
+                )
+              }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+              Surface(
+                onClick = { viewModel.downloadAndInstallUpdate(context) },
+                modifier = Modifier.onFocusChanged { isUpdateBtnFocused = it.isFocused },
+                shape = RoundedCornerShape(8.dp),
+                color = if (isUpdateBtnFocused) Color.White else AccentCyan
+              ) {
+                Text(
+                  text = if (isEnglish) "Download & Install" else "İndir & Kur",
+                  color = BgStart,
+                  fontWeight = FontWeight.Black,
+                  style = MaterialTheme.typography.labelMedium,
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+              }
+              Surface(
+                onClick = { updateBannerDismissed = true },
+                modifier = Modifier.onFocusChanged { isDismissBtnFocused = it.isFocused },
+                shape = RoundedCornerShape(8.dp),
+                color = if (isDismissBtnFocused) CardBgFocused else SearchBarBg,
+                border = BorderStroke(1.dp, if (isDismissBtnFocused) AccentCyan else Color(0x22FFFFFF))
+              ) {
+                Text(
+                  text = "✕",
+                  color = TextPrimary,
+                  fontWeight = FontWeight.Bold,
+                  style = MaterialTheme.typography.labelMedium,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+              }
+            }
+          }
         }
       }
 
@@ -715,6 +804,10 @@ internal fun MainScreen(
                         } else {
                           if (movingAppPackageName != null) {
                             movingAppPackageName = null
+                          } else if (app.packageName == UpdateChecker.DIZDAR_STORE_VIRTUAL_PACKAGE) {
+                            initialSettingsSection = "github_apps"
+                            viewModel.loadGithubApkApps(false)
+                            showLauncherSettingsDialog = true
                           } else {
                             viewModel.launchApp(context, app)
                           }
@@ -778,6 +871,10 @@ internal fun MainScreen(
                   } else {
                     if (movingAppPackageName != null) {
                       movingAppPackageName = null // Exit move mode
+                    } else if (app.packageName == UpdateChecker.DIZDAR_STORE_VIRTUAL_PACKAGE) {
+                      initialSettingsSection = "github_apps"
+                      viewModel.loadGithubApkApps(false)
+                      showLauncherSettingsDialog = true
                     } else {
                       viewModel.launchApp(context, app)
                     }
@@ -1164,6 +1261,10 @@ internal fun MainScreen(
         isFileManagerRemoved = isFileManagerRemoved,
         isMediaViewerInstalled = isMediaViewerInstalled,
         mediaViewerStatus = mediaViewerStatus,
+        githubApps = githubApps,
+        isLoadingGithubApps = isLoadingGithubApps,
+        githubAppsStatus = githubAppsStatus,
+        downloadingGithubRepo = downloadingGithubRepo,
         updateStatusMessage = updateStatusMessage,
         availableRelease = availableRelease,
         isCheckingUpdate = isCheckingUpdate,
@@ -1183,6 +1284,9 @@ internal fun MainScreen(
           }
         },
         onMediaViewerClick = { viewModel.openOrInstallMediaViewer(context) },
+        onLoadGithubApps = { force -> viewModel.loadGithubApkApps(force) },
+        onInstallGithubApp = { app -> viewModel.installGithubApkApp(context, app) },
+        initialSection = initialSettingsSection,
         onScreensaverTimeoutSelected = { viewModel.setScreensaverTimeout(it) },
         onRequestStoragePermission = { viewModel.launchAllFilesAccessSettings(context) },
         onCheckUpdates = { viewModel.checkForUpdates(context) },
@@ -2390,6 +2494,10 @@ fun LauncherSettingsDrawer(
   isFileManagerRemoved: Boolean = false,
   isMediaViewerInstalled: Boolean = false,
   mediaViewerStatus: String? = null,
+  githubApps: List<GitHubApkApp> = emptyList(),
+  isLoadingGithubApps: Boolean = false,
+  githubAppsStatus: String? = null,
+  downloadingGithubRepo: String? = null,
   updateStatusMessage: String? = null,
   availableRelease: ReleaseInfo? = null,
   isCheckingUpdate: Boolean = false,
@@ -2397,6 +2505,9 @@ fun LauncherSettingsDrawer(
   onToggleBrowserRemoved: () -> Unit = {},
   onToggleFileManagerRemoved: () -> Unit = {},
   onMediaViewerClick: () -> Unit = {},
+  onLoadGithubApps: (Boolean) -> Unit = {},
+  onInstallGithubApp: (GitHubApkApp) -> Unit = {},
+  initialSection: String = "main",
   onScreensaverTimeoutSelected: (Int) -> Unit = {},
   onRequestStoragePermission: () -> Unit = {},
   onCheckUpdates: () -> Unit = {},
@@ -2407,7 +2518,7 @@ fun LauncherSettingsDrawer(
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier
 ) {
-  var currentSection by remember { mutableStateOf("main") } // "main", "hide_apps", "color_picker", "screensaver_folder"
+  var currentSection by remember(initialSection) { mutableStateOf(initialSection) } // "main", "hide_apps", "color_picker", "screensaver_folder", "github_apps"
   var activeColorTarget by remember { mutableStateOf("start") } // "start" or "end"
   var browsingFolderPath by remember { mutableStateOf<String?>(null) }
   
@@ -2420,7 +2531,7 @@ fun LauncherSettingsDrawer(
   var lastSection by remember { mutableStateOf(currentSection) }
   
   BackHandler(enabled = true) {
-    if (currentSection != "main") {
+    if (currentSection != "main" && currentSection != initialSection) {
       try { closeButtonFocusRequester.requestFocus() } catch (e: Exception) {}
       currentSection = "main"
     } else {
@@ -2434,7 +2545,7 @@ fun LauncherSettingsDrawer(
     val targetRequester = when (currentSection) {
       "hide_apps" -> hideAppsSectionFocusRequester
       "color_picker" -> colorPickerSectionFocusRequester
-      "screensaver_folder" -> extraSectionFocusRequester
+      "screensaver_folder", "github_apps" -> extraSectionFocusRequester
       else -> mainSectionFocusRequester
     }
 
@@ -2523,6 +2634,7 @@ fun LauncherSettingsDrawer(
                   "hide_apps" -> if (isEnglish) "HIDE APPS" else "UYGULAMALARI GİZLE"
                   "color_picker" -> if (isEnglish) "COLOR PICKER" else "RENK SEÇİCİ"
                   "screensaver_folder" -> if (isEnglish) "SCREENSAVER FOLDER" else "EKRAN KORUYUCU DİZİNİ"
+                  "github_apps" -> if (isEnglish) "EROL DIZDAR APPS" else "EROL DİZDAR UYGULAMALARI"
                   else -> if (isEnglish) "LAUNCHER SETTINGS" else "LAUNCHER AYARLARI"
                 },
                 color = AccentCyan,
@@ -3123,6 +3235,11 @@ fun LauncherSettingsDrawer(
                 onToggleBrowserRemoved = onToggleBrowserRemoved,
                 onToggleFileManagerRemoved = onToggleFileManagerRemoved,
                 onMediaViewerClick = onMediaViewerClick,
+                onOpenGithubApps = {
+                  try { closeButtonFocusRequester.requestFocus() } catch (_: Exception) {}
+                  currentSection = "github_apps"
+                  onLoadGithubApps(false)
+                },
                 onScreensaverTimeoutSelected = onScreensaverTimeoutSelected,
                 onOpenFolderSettings = {
                   try { closeButtonFocusRequester.requestFocus() } catch (_: Exception) {}
@@ -3131,6 +3248,17 @@ fun LauncherSettingsDrawer(
                 onStartScreensaverNow = onStartScreensaverNow,
                 onCheckUpdates = onCheckUpdates,
                 onInstallUpdate = onInstallUpdate
+              )
+            } else if (currentSection == "github_apps") {
+              githubApkAppsSection(
+                isEnglish = isEnglish,
+                apps = githubApps,
+                isLoading = isLoadingGithubApps,
+                statusMessage = githubAppsStatus,
+                downloadingRepo = downloadingGithubRepo,
+                focusRequester = extraSectionFocusRequester,
+                onRefresh = { onLoadGithubApps(true) },
+                onInstallApp = onInstallGithubApp
               )
             } else if (currentSection == "screensaver_folder") {
               screensaverFolderSection(

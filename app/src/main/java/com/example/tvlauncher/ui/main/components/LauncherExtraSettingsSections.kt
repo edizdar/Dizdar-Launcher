@@ -16,14 +16,18 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.tvlauncher.R
+import com.example.tvlauncher.data.GitHubApkApp
 import com.example.tvlauncher.data.ReleaseInfo
 import com.example.tvlauncher.data.ScreensaverMediaLoader
+import com.example.tvlauncher.data.UpdateChecker
+import com.example.tvlauncher.files.LocalWifiFileServer
 import com.example.tvlauncher.theme.*
 
 fun LazyListScope.screensaverMainSettingsItem(
@@ -41,6 +45,7 @@ fun LazyListScope.screensaverMainSettingsItem(
     onToggleBrowserRemoved: () -> Unit,
     onToggleFileManagerRemoved: () -> Unit,
     onMediaViewerClick: () -> Unit,
+    onOpenGithubApps: () -> Unit,
     onScreensaverTimeoutSelected: (Int) -> Unit,
     onOpenFolderSettings: () -> Unit,
     onStartScreensaverNow: () -> Unit,
@@ -194,6 +199,11 @@ fun LazyListScope.screensaverMainSettingsItem(
                 onClick = onMediaViewerClick,
                 highlight = !isMediaViewerInstalled
             )
+            LightweightSettingsButton(
+                text = if (isEnglish) "📦 Erol Dizdar Apps (GitHub APK)" else "📦 Erol Dizdar Uygulamaları (GitHub APK)",
+                onClick = onOpenGithubApps,
+                highlight = true
+            )
             if (!mediaViewerStatus.isNullOrBlank()) {
                 Text(
                     text = mediaViewerStatus,
@@ -260,9 +270,10 @@ fun LazyListScope.screensaverMainSettingsItem(
                             .clip(RoundedCornerShape(8.dp))
                     )
                     Spacer(modifier = Modifier.width(10.dp))
+                    val curVer = UpdateChecker.getCurrentVersionName(LocalContext.current)
                     Column {
                         Text(
-                            text = "Dizdar Launcher v2.2.0",
+                            text = "Dizdar Launcher v$curVer",
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.bodySmall
@@ -409,6 +420,110 @@ fun LazyListScope.screensaverFolderSection(
                 text = "Sistem Dosya Seçicisi (Varsa)",
                 onClick = onOpenSystemFolderPicker
             )
+        }
+    }
+}
+
+fun LazyListScope.githubApkAppsSection(
+    isEnglish: Boolean,
+    apps: List<GitHubApkApp>,
+    isLoading: Boolean,
+    statusMessage: String?,
+    downloadingRepo: String?,
+    focusRequester: FocusRequester,
+    onRefresh: () -> Unit,
+    onInstallApp: (GitHubApkApp) -> Unit
+) {
+    item(key = "gh_apps_header") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = if (isEnglish) "EROL DIZDAR GITHUB APK APPS" else "EROL DİZDAR GİTHUB APK UYGULAMALARI",
+                color = TextSecondary,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelSmall
+            )
+            Text(
+                text = if (isEnglish) "Automatically lists all public APK releases from github.com/edizdar." else "github.com/edizdar üzerindeki APK yayınlı tüm uygulamalar otomatik listelenir.",
+                color = TextSecondary,
+                style = MaterialTheme.typography.labelSmall
+            )
+            LightweightSettingsButton(
+                text = when {
+                    isLoading && isEnglish -> "Scanning GitHub..."
+                    isLoading -> "GitHub taranıyor..."
+                    isEnglish -> "↻ Refresh List"
+                    else -> "↻ Listeyi Yenile"
+                },
+                onClick = onRefresh,
+                modifier = Modifier.focusRequester(focusRequester),
+                highlight = true
+            )
+            if (!statusMessage.isNullOrBlank()) {
+                Text(
+                    text = statusMessage,
+                    color = AccentCyan,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+        }
+    }
+
+    items(apps.size, key = { "gh_app_${apps[it].repoName}" }) { idx ->
+        val app = apps[idx]
+        val isDownloading = downloadingRepo == app.repoName
+        val sizeText = if (app.sizeBytes > 0L) " • ${LocalWifiFileServer.formatBytes(app.sizeBytes)}" else ""
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = SearchBarBg,
+            border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = app.displayName,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${app.versionTag}$sizeText",
+                        color = AccentCyan,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                if (app.description.isNotBlank()) {
+                    Text(
+                        text = app.description,
+                        color = TextSecondary,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                LightweightSettingsButton(
+                    text = when {
+                        isDownloading && isEnglish -> "Downloading..."
+                        isDownloading -> "İndiriliyor..."
+                        isEnglish -> "⬇ Download & Install"
+                        else -> "⬇ İndir ve Kur"
+                    },
+                    onClick = { onInstallApp(app) },
+                    highlight = !isDownloading
+                )
+            }
         }
     }
 }

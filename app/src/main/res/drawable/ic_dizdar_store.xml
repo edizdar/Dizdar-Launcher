@@ -1,0 +1,56 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Deep Obsidian-Violet Rounded Background -->
+    <path
+        android:fillColor="#160E2E"
+        android:pathData="M24,6h60a18,18 0 0,1 18,18v60a18,18 0 0,1 -18,18h-60a18,18 0 0,1 -18,-18v-60a18,18 0 0,1 18,-18z" />
+
+    <!-- Subtle Violet-Cyan Accent Ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#A855F7"
+        android:strokeAlpha="0.55"
+        android:strokeWidth="2.4"
+        android:pathData="M24,8h60a16,16 0 0,1 16,16v60a16,16 0 0,1 -16,16h-60a16,16 0 0,1 -16,-16v-60a16,16 0 0,1 16,-16z" />
+
+    <!-- Soft Inner Glow Circle -->
+    <path
+        android:fillColor="#26A855F7"
+        android:pathData="M54,18a36,36 0 1,0 0,72a36,36 0 1,0 0,-72z" />
+
+    <!-- Store Bag Handle -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:pathData="M42,37v-5a12,12 0 0,1 24,0v5" />
+
+    <!-- Store Bag Body -->
+    <path
+        android:fillColor="#7C3AED"
+        android:pathData="M29,37h50a5,5 0 0,1 5,4.5l3,38a8,8 0 0,1 -8,8.5h-50a8,8 0 0,1 -8,-8.5l3,-38a5,5 0 0,1 5,-4.5z" />
+
+    <!-- Store Bag Top Highlight Strip -->
+    <path
+        android:fillColor="#A855F7"
+        android:pathData="M29,37h50a5,5 0 0,1 5,4.5l0.6,7.5h-61.2l0.6,-7.5a5,5 0 0,1 5,-4.5z" />
+
+    <!-- Crisp Cyan/White Download Arrow Inside Bag -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M54,52v19M45,63l9,9l9,-9" />
+
+    <!-- Bottom Tray Bar -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M42,78h24a2,2 0 0,1 0,4h-24a2,2 0 0,1 0,-4z" />
+</vector>
