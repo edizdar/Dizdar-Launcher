@@ -97,11 +97,20 @@
 
         <activity
             android:name=".browser.TvBrowserActivity"
-            android:exported="false"
+            android:exported="true"
+            android:label="Dizdar Browser"
             android:process=":browser"
             android:taskAffinity="com.example.tvlauncher.browser"
             android:screenOrientation="landscape"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize" />
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".files.TvFileManagerActivity"

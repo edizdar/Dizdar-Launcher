@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.tvlauncher"
         minSdk = 24
         targetSdk = 36
-        versionCode = 45
-        versionName = "2.4.0"
+        versionCode = 46
+        versionName = "2.4.1"
     }
 
     buildTypes {
@@ -47,13 +47,13 @@ tasks.register("copyRenameApk") {
     doLast {
         val debugApk = File(buildDir, "outputs/apk/debug/app-debug.apk")
         if (debugApk.exists()) {
-            val destination = File(buildDir, "outputs/apk/debug/DizdarLauncher-v2.4.0.apk")
+            val destination = File(buildDir, "outputs/apk/debug/DizdarLauncher-v2.4.1.apk")
             debugApk.copyTo(destination, overwrite = true)
             println("APK kopyalandı ve yeniden adlandırıldı: ${destination.absolutePath}")
         }
         val releaseApk = File(buildDir, "outputs/apk/release/app-release-unsigned.apk")
         if (releaseApk.exists()) {
-            val destination = File(buildDir, "outputs/apk/release/DizdarLauncher-v2.4.0.apk")
+            val destination = File(buildDir, "outputs/apk/release/DizdarLauncher-v2.4.1.apk")
             releaseApk.copyTo(destination, overwrite = true)
             println("APK kopyalandı ve yeniden adlandırıldı: ${destination.absolutePath}")
         }

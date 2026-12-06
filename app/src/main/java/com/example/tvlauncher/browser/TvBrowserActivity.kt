@@ -2,6 +2,7 @@ package com.example.tvlauncher.browser
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
@@ -13,11 +14,17 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.net.Uri
+import android.net.http.SslError
+import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
@@ -57,17 +64,35 @@ import java.io.ByteArrayInputStream
 
 class TvBrowserActivity : ComponentActivity() {
 
+    private var incomingUrlState by mutableStateOf<String?>(null)
+
+    private fun extractUrlFromIntent(intent: Intent?): String? {
+        val extra = intent?.getStringExtra("initial_url")?.trim()
+        if (!extra.isNullOrBlank()) return extra
+        val data = intent?.dataString?.trim()
+        if (!data.isNullOrBlank() && (data.startsWith("http://", true) || data.startsWith("https://", true))) {
+            return data
+        }
+        return null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val initialUrl = intent?.getStringExtra("initial_url")
+        incomingUrlState = extractUrlFromIntent(intent)
         setContent {
             TvLauncherTheme {
                 TvBrowserScreen(
-                    initialUrl = initialUrl,
+                    initialUrl = incomingUrlState,
                     onCloseBrowser = { finishAndRemoveTask() }
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractUrlFromIntent(intent)?.let { incomingUrlState = it }
     }
 
     override fun onDestroy() {
@@ -107,6 +132,8 @@ private fun TvBrowserScreen(
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
     var downloadStatus by remember { mutableStateOf<String?>(null) }
+    var pendingSslError by remember { mutableStateOf<Pair<SslErrorHandler, String>?>(null) }
+    val allowedSslHosts = remember { mutableSetOf<String>() }
     var isCursorMode by remember { mutableStateOf(false) }
     var webAreaSize by remember { mutableStateOf(IntSize(1280, 640)) }
     var cursorX by remember { mutableStateOf(640f) }
@@ -115,7 +142,7 @@ private fun TvBrowserScreen(
     val addressBarFocus = remember { FocusRequester() }
     val isCurrentBookmarked = currentUrl.isNotBlank() && bookmarks.any { it.url.equals(currentUrl, ignoreCase = true) }
 
-    // Focus the address / search bar immediately, or open initialUrl if provided (e.g. Cloud Storage)
+    // Focus the address / search bar immediately, or open initialUrl if provided (e.g. Cloud Storage or external ACTION_VIEW link)
     LaunchedEffect(initialUrl) {
         delay(250)
         if (!initialUrl.isNullOrBlank()) {
@@ -125,7 +152,35 @@ private fun TvBrowserScreen(
             currentUrl = targetUrl
             hasLoadedAnyPage = true
             isCursorMode = true
-            webViewRef?.loadUrl(targetUrl)
+            val isDirectApk = targetUrl.substringBefore('?').endsWith(".apk", ignoreCase = true)
+            if (isDirectApk) {
+                val fileName = URLUtil.guessFileName(targetUrl, null, "application/vnd.android.package-archive")
+                    .let { if (!it.endsWith(".apk", ignoreCase = true)) "$it.apk" else it }
+                downloadStatus = "İndiriliyor: $fileName (0%)"
+                val res = BrowserDownloader.downloadFile(
+                    context = context,
+                    urlStr = targetUrl,
+                    suggestedName = fileName,
+                    referer = targetUrl
+                ) { pct ->
+                    downloadStatus = "İndiriliyor: $fileName ($pct%)"
+                }
+                res.fold(
+                    onSuccess = { file ->
+                        downloadStatus = null
+                        Toast.makeText(context, "APK indirildi, kurulum açılıyor...", Toast.LENGTH_SHORT).show()
+                        BrowserDownloader.installApk(context, file).onFailure { err ->
+                            Toast.makeText(context, "Kurulum açılamadı: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    onFailure = { err ->
+                        downloadStatus = null
+                        Toast.makeText(context, "İndirme hatası: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                    }
+                )
+            } else {
+                webViewRef?.loadUrl(targetUrl)
+            }
         } else {
             try {
                 addressEditTextRef?.requestFocus()
@@ -265,7 +320,7 @@ private fun TvBrowserScreen(
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(BgStart, BgEnd)))
             .onPreviewKeyEvent { keyEvent ->
-                if (!hasLoadedAnyPage || showBookmarksOverlay || showStreamsOverlay || showIptvOverlay || activePlayerStream != null || showSideStreamPrompt || customFullscreenView != null) {
+                if (!hasLoadedAnyPage || showBookmarksOverlay || showStreamsOverlay || showIptvOverlay || activePlayerStream != null || showSideStreamPrompt || customFullscreenView != null || pendingSslError != null) {
                     return@onPreviewKeyEvent false
                 }
                 val native = keyEvent.nativeKeyEvent
@@ -536,6 +591,33 @@ private fun TvBrowserScreen(
                         }
                     )
 
+                    ToolbarButton(
+                        text = "🧹",
+                        onClick = {
+                            try {
+                                webViewRef?.apply {
+                                    stopLoading()
+                                    clearHistory()
+                                    clearCache(true)
+                                    clearFormData()
+                                }
+                                CookieManager.getInstance().removeAllCookies(null)
+                                CookieManager.getInstance().flush()
+                                WebStorage.getInstance().deleteAllData()
+                            } catch (_: Exception) {}
+                            allowedSslHosts.clear()
+                            detectedStreams.clear()
+                            showSideStreamPrompt = false
+                            hasLoadedAnyPage = false
+                            isCursorMode = false
+                            currentUrl = ""
+                            currentTitle = "Dizdar Browser"
+                            addressText = ""
+                            addressEditTextRef?.setText("")
+                            Toast.makeText(context, "Geçmiş, çerezler ve önbellek tamamen temizlendi.", Toast.LENGTH_LONG).show()
+                        }
+                    )
+
                     ToolbarButton(text = "✕", onClick = onCloseBrowser)
                 }
             }
@@ -577,11 +659,14 @@ private fun TvBrowserScreen(
                                 isFocusableInTouchMode = false
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
+                                settings.allowContentAccess = true
                                 settings.mediaPlaybackRequiresUserGesture = false
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 settings.setSupportMultipleWindows(false)
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                 settings.userAgentString =
                                     "Mozilla/5.0 (Linux; Android 12; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
@@ -673,6 +758,39 @@ private fun TvBrowserScreen(
                                             currentUrl = url
                                             addressText = url
                                             addressEditTextRef?.setText(url)
+                                        }
+                                    }
+
+                                    override fun onReceivedSslError(
+                                        view: WebView?,
+                                        handler: SslErrorHandler?,
+                                        error: SslError?
+                                    ) {
+                                        if (handler == null) return
+                                        val errUrl = error?.url ?: currentUrl
+                                        val host = runCatching { Uri.parse(errUrl).host?.lowercase() }.getOrNull() ?: ""
+                                        if (host.isNotBlank() && allowedSslHosts.contains(host)) {
+                                            handler.proceed()
+                                            return
+                                        }
+                                        post {
+                                            pendingSslError?.first?.cancel()
+                                            isCursorMode = false
+                                            pendingSslError = handler to errUrl
+                                        }
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
+                                    ) {
+                                        super.onReceivedError(view, request, error)
+                                        if (request?.isForMainFrame == true) {
+                                            val desc = error?.description?.toString() ?: "Bağlantı hatası"
+                                            post {
+                                                Toast.makeText(context, "Sayfa yüklenemedi: $desc", Toast.LENGTH_LONG).show()
+                                            }
                                         }
                                     }
                                 }
@@ -874,6 +992,76 @@ private fun TvBrowserScreen(
                     pendingIptvUrl = null
                 }
             )
+        }
+
+        val sslPrompt = pendingSslError
+        if (sslPrompt != null) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = {
+                    sslPrompt.first.cancel()
+                    pendingSslError = null
+                    activateCursorMode()
+                }
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xF5080B11),
+                    border = BorderStroke(1.5.dp, Color(0xFFFFAB40)),
+                    modifier = Modifier.width(420.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "⚠ SSL Sertifika Uyarısı",
+                            color = Color(0xFFFFAB40),
+                            fontWeight = FontWeight.Black,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Bu sitenin güvenlik sertifikası cihaz tarafından doğrulanamadı (eski Android kök sertifikası, geçersiz sertifika veya ISP erişim yönlendirmesi olabilir).",
+                            color = TextPrimary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = sslPrompt.second,
+                            color = TextSecondary,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                ToolbarButton(
+                                    text = "← Geri Dön (Güvenli)",
+                                    highlight = true,
+                                    onClick = {
+                                        sslPrompt.first.cancel()
+                                        pendingSslError = null
+                                        activateCursorMode()
+                                    }
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                ToolbarButton(
+                                    text = "⚠ Yine de Devam Et",
+                                    onClick = {
+                                        val host = runCatching { Uri.parse(sslPrompt.second).host?.lowercase() }.getOrNull()
+                                        if (!host.isNullOrBlank()) allowedSslHosts.add(host)
+                                        sslPrompt.first.proceed()
+                                        pendingSslError = null
+                                        activateCursorMode()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         val streamToPlay = activePlayerStream

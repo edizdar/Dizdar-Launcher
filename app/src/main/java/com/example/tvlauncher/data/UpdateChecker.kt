@@ -191,9 +191,9 @@ object UpdateChecker {
     fun getCurrentVersionName(context: Context): String {
         return try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            info.versionName ?: "2.4.0"
+            info.versionName ?: "2.4.1"
         } catch (e: Exception) {
-            "2.4.0"
+            "2.4.1"
         }
     }
 

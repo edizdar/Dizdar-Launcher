@@ -2,7 +2,7 @@
   <img src="app/src/main/res/drawable/ic_launcher.png" alt="Dizdar Launcher Logo" width="110" />
 </p>
 
-<h1 align="center">Dizdar Launcher (v2.4.0)</h1>
+<h1 align="center">Dizdar Launcher (v2.4.1)</h1>
 
 <p align="center">
   <strong>Android TV, Google TV ve Android Box cihazlar için ultra hafif, reklamsız, hızlı ve modern başlatıcı (Launcher) + TV Tarayıcısı, TV Dosya Yöneticisi &amp; Dizdar Mağaza</strong><br/>
@@ -12,7 +12,7 @@
 <p align="center">
   <a href="#türkçe">TR — Türkçe</a> •
   <a href="#english">EN — English</a> •
-  <a href="https://github.com/edizdar/Dizdar-Launcher/releases/latest">⬇️ İndir / Download (v2.4.0)</a>
+  <a href="https://github.com/edizdar/Dizdar-Launcher/releases/latest">⬇️ İndir / Download (v2.4.1)</a>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 ### Neden Dizdar Launcher?
 Dizdar Launcher, reklam ve öneri karmaşasıyla yavaşlayan standart Android TV / Google TV arayüzlerinin yerine geçmek üzere tasarlanmış, **sıfır arka plan yüküne sahip**, kumanda (D-pad) odaklı ve modern bir TV başlatıcısıdır.
 
-### Öne Çıkan Özellikler (`v2.4.0`)
+### Öne Çıkan Özellikler (`v2.4.1`)
 - **Evrensel Cihaz Uyumluluğu (Android 7.0 – 16):** Android TV, Google TV, Xiaomi Mi Box/TV, Sony, Philips, TCL, Vestel, Arçelik, Beko, Nvidia Shield, Fire TV ve tüm Amlogic/Rockchip Android Box cihazlarla tam uyumludur.
 - **Stok Launcher Kalkanı (Zero Flash):** Android'in `stopAppSwitches()` 5 saniye kilidini ve yeni Google TV güncellemelerini aşan akıllı erişilebilirlik yönlendirmesi + `TYPE_ACCESSIBILITY_OVERLAY` geçiş kalkanı sayesinde HOME tuşuna basıldığında stok launcher araya girmez.
 - **Otomatik Güncelleme Bildirimi (Ana Ekran Banner'ı — YENİ!):**
@@ -43,12 +43,12 @@ Dizdar Launcher, reklam ve öneri karmaşasıyla yavaşlayan standart Android TV
   - **Streaming Web Transfer (`http://TV-IP:8080`) & Pasif FTP Sunucusu (`ftp://TV-IP:2121`).**
 - **Kaldırılabilir Yerleşik TV Tarayıcısı (Dizdar Browser):**
   - Ayrı `:browser` sürecinde çalışır; kapattığınızda **Launcher'da 0 MB RAM** bırakır.
-  - **TV Kumanda Sanal Fare İmleci**, **`⌂` Ana Sayfa**, Google Arama & Adres Çubuğu (`⌫`), kullanıcı Yer İmleri (`☆ / ★`), hafif reklam/popup engelleyici, **APK indirme & kurma**, **M3U8 / MP4 / IPTV Akış Yakalama** ve **Media3 ExoPlayer** (kalite seçici, hız `0.5x – 2.0x`, `-10s / +10s` sarma).
+  - **TV Kumanda Sanal Fare İmleci**, **`⌂` Ana Sayfa**, **`🧹` Tek Tıkla Geçmiş/Çerez/Önbellek Temizleyici**, sistem geneli **`http`/`https` (`ACTION_VIEW`) & doğrudan APK indirme desteği**, oturum bazlı **SSL Sertifika Uyarısı**, 3. parti çerez desteği, Google Arama & Adres Çubuğu (`⌫`), kullanıcı Yer İmleri (`☆ / ★`), hafif reklam/popup engelleyici, **M3U8 / MP4 / IPTV Akış Yakalama** ve **Media3 ExoPlayer** (kalite seçici, hız `0.5x – 2.0x`, `-10s / +10s` sarma).
 - **Tam Ekran 16:9 Özel TV Banner'ları:** Dizdar Browser, Dizdar Dosya ve Dizdar Mağaza için ana ekran kartlarını kenardan kenara dolduran, ilk bakışta ayırt edilen özel vektör TV Banner'ları.
 - **Dizin Seçimli Hafif Ekran Koruyucu, Media Viewer Akıllı Entegrasyonu & Çift Dil (TR / EN).**
 
 ### Kurulum ve Kullanım Kılavuzu
-1. [Son Sürüm (v2.4.0) APK](https://github.com/edizdar/Dizdar-Launcher/releases/latest) dosyasını indirin ve TV/Box cihazınıza kurun.
+1. [Son Sürüm (v2.4.1) APK](https://github.com/edizdar/Dizdar-Launcher/releases/latest) dosyasını indirin ve TV/Box cihazınıza kurun.
 2. Uygulamayı açtığınızda üstte beliren **"Varsayılan Yap"** uyarısına (veya *Launcher Ayarları → Dizdar Launcher'ı Varsayılan Yap*) tıklayın.
 3. TV Ayarları → **Erişilebilirlik (Accessibility)** menüsünden **Dizdar Launcher** servisini **AÇIK** konuma getirin.
    - *Android 13+ cihazlarda "Kısıtlanmış Ayar" uyarısı çıkarsa: Ayarlar → Uygulamalar → Dizdar Launcher → Kısıtlanmış ayarlara izin ver.*
@@ -62,7 +62,7 @@ Dizdar Launcher, reklam ve öneri karmaşasıyla yavaşlayan standart Android TV
 ### Why Dizdar Launcher?
 Dizdar Launcher is an **ultra-lightweight, zero-background-bloat**, D-pad-first launcher designed to replace cluttered, ad-heavy stock Android TV and Google TV home screens.
 
-### Key Features (`v2.4.0`)
+### Key Features (`v2.4.1`)
 - **Universal TV & Box Compatibility (Android 7.0 – 16):** Works seamlessly across Android TV, Google TV, Xiaomi Mi Box/TV, Sony, Philips, TCL, Hisense, Nvidia Shield, Fire TV, and generic Amlogic/Rockchip Android Boxes.
 - **Stock Launcher Shield:** Combines `PendingIntent` (Android 14–16 BAL), smart retry, boot-reconnect check, and a `TYPE_ACCESSIBILITY_OVERLAY` transition shield so the stock launcher never flashes in front of you.
 - **Automatic Startup Update Notification Banner (NEW!):** One-shot, non-blocking check on launch (zero background polling) that shows a dismissible top banner with one-click **Download & Install** whenever a newer release is published on GitHub.
@@ -70,7 +70,7 @@ Dizdar Launcher is an **ultra-lightweight, zero-background-bloat**, D-pad-first 
 - **Removable Built-in TV File Manager (Dizdar Dosya):**
   - Runs in an isolated `:files` process (0 MB RAM when closed).
   - **Compact 6-Column TV Dashboard & Persistent Left Sidebar**, **Category-Breakdown Storage Analysis** (file counts, total sizes, usage bars, and Top 25 largest files), **Full Navigation Back Stack**, **LRU-Cached Image & Video Thumbnails**, **Built-in Full-Screen Image Viewer**, **Disk-Streamed Web Transfer (`http://TV-IP:8080`)**, **Passive FTP Server (`ftp://TV-IP:2121`)**, **In-App Bluetooth Panel**, **Smart Cloud Launcher**, **`.DizdarTrash/` Recycle Bin**, and **Zip-Slip-Safe Unzip**.
-- **Removable Built-in TV Web Browser (Dizdar Browser):** Isolated `:browser` process with D-pad Virtual Mouse Cursor, `⌂` Home button, M3U8/MP4/IPTV stream sniffing, and **Media3 ExoPlayer** (quality selector, playback speed `0.5x – 2.0x`, seek).
+- **Removable Built-in TV Web Browser (Dizdar Browser):** Isolated `:browser` process with D-pad Virtual Mouse Cursor, `⌂` Home button, `🧹` one-click history/cookies/cache cleaner, system-wide `http`/`https` `ACTION_VIEW` & direct APK download handler, per-session SSL warning dialog, 3rd-party cookies, M3U8/MP4/IPTV stream sniffing, and **Media3 ExoPlayer** (quality selector, playback speed `0.5x – 2.0x`, seek).
 - **Full-Bleed 16:9 Custom TV Banners** for Dizdar Browser, Dizdar Dosya, and Dizdar Store.
 - **Folder-Based Photo & OLED Screensaver**, **Smart Media Viewer Integration**, and **Bilingual UI (TR / EN)**.
 
