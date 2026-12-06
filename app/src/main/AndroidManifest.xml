@@ -14,7 +14,11 @@
 
     <!-- Optional manual GitHub update check permissions (zero background usage) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Bluetooth permissions for file sharing / receiving -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />

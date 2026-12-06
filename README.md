@@ -2,7 +2,7 @@
   <img src="app/src/main/res/drawable/ic_launcher.png" alt="Dizdar Launcher Logo" width="110" />
 </p>
 
-<h1 align="center">Dizdar Launcher (v2.4.1)</h1>
+<h1 align="center">Dizdar Launcher (v2.5.0)</h1>
 
 <p align="center">
   <strong>Android TV, Google TV ve Android Box cihazlar için ultra hafif, reklamsız, hızlı ve modern başlatıcı (Launcher) + TV Tarayıcısı, TV Dosya Yöneticisi &amp; Dizdar Mağaza</strong><br/>
@@ -12,7 +12,7 @@
 <p align="center">
   <a href="#türkçe">TR — Türkçe</a> •
   <a href="#english">EN — English</a> •
-  <a href="https://github.com/edizdar/Dizdar-Launcher/releases/latest">⬇️ İndir / Download (v2.4.1)</a>
+  <a href="https://github.com/edizdar/Dizdar-Launcher/releases/latest">⬇️ İndir / Download (v2.5.0)</a>
 </p>
 
 <p align="center">
@@ -27,7 +27,11 @@
 ### Neden Dizdar Launcher?
 Dizdar Launcher, reklam ve öneri karmaşasıyla yavaşlayan standart Android TV / Google TV arayüzlerinin yerine geçmek üzere tasarlanmış, **sıfır arka plan yüküne sahip**, kumanda (D-pad) odaklı ve modern bir TV başlatıcısıdır.
 
-### Öne Çıkan Özellikler (`v2.4.1`)
+### Öne Çıkan Özellikler (`v2.5.0`)
+- **Android TV Tarzı Kategorili Ayarlar & Dahili Özel DNS (DNS-over-TLS — YENİ!):**
+  - 7 düzenli ana kategori (*Görünüm & Tema, Uygulamalar & Mağaza, Ekran Koruyucu, Özel DNS (DoT), Dil, Sistem & Varsayılan, Güncelleme & Hakkında*) ve tek basışta anlık Geri dönüş.
+  - **Dahili Özel DNS Yöneticisi:** Cloudflare (`one.one.one.one`), AdGuard, Google, Quad9, Mullvad, özel DoT sunucu ve TCP 853 hız testi.
+- **Otomatik Media Viewer Kontrolü & Kurulumu (YENİ!):** Launcher açıldığında cihazda [Media Viewer](https://github.com/edizdar/MediaViewer) kurulu değilse otomatik öneri penceresiyle son sürümü tek tıkla indirip kurmanızı sağlar.
 - **Evrensel Cihaz Uyumluluğu (Android 7.0 – 16):** Android TV, Google TV, Xiaomi Mi Box/TV, Sony, Philips, TCL, Vestel, Arçelik, Beko, Nvidia Shield, Fire TV ve tüm Amlogic/Rockchip Android Box cihazlarla tam uyumludur.
 - **Stok Launcher Kalkanı (Zero Flash):** Android'in `stopAppSwitches()` 5 saniye kilidini ve yeni Google TV güncellemelerini aşan akıllı erişilebilirlik yönlendirmesi + `TYPE_ACCESSIBILITY_OVERLAY` geçiş kalkanı sayesinde HOME tuşuna basıldığında stok launcher araya girmez.
 - **Otomatik Güncelleme Bildirimi (Ana Ekran Banner'ı — YENİ!):**
@@ -48,7 +52,7 @@ Dizdar Launcher, reklam ve öneri karmaşasıyla yavaşlayan standart Android TV
 - **Dizin Seçimli Hafif Ekran Koruyucu, Media Viewer Akıllı Entegrasyonu & Çift Dil (TR / EN).**
 
 ### Kurulum ve Kullanım Kılavuzu
-1. [Son Sürüm (v2.4.1) APK](https://github.com/edizdar/Dizdar-Launcher/releases/latest) dosyasını indirin ve TV/Box cihazınıza kurun.
+1. [Son Sürüm (v2.5.0) APK](https://github.com/edizdar/Dizdar-Launcher/releases/latest) dosyasını indirin ve TV/Box cihazınıza kurun.
 2. Uygulamayı açtığınızda üstte beliren **"Varsayılan Yap"** uyarısına (veya *Launcher Ayarları → Dizdar Launcher'ı Varsayılan Yap*) tıklayın.
 3. TV Ayarları → **Erişilebilirlik (Accessibility)** menüsünden **Dizdar Launcher** servisini **AÇIK** konuma getirin.
    - *Android 13+ cihazlarda "Kısıtlanmış Ayar" uyarısı çıkarsa: Ayarlar → Uygulamalar → Dizdar Launcher → Kısıtlanmış ayarlara izin ver.*
@@ -62,7 +66,9 @@ Dizdar Launcher, reklam ve öneri karmaşasıyla yavaşlayan standart Android TV
 ### Why Dizdar Launcher?
 Dizdar Launcher is an **ultra-lightweight, zero-background-bloat**, D-pad-first launcher designed to replace cluttered, ad-heavy stock Android TV and Google TV home screens.
 
-### Key Features (`v2.4.1`)
+### Key Features (`v2.5.0`)
+- **Android TV-Style Categorized Settings & Built-in Private DNS (DoT — NEW!):** 7 clean top-level categories with instant single-press Back navigation, plus built-in DNS-over-TLS switching (`Cloudflare one.one.one.one`, `AdGuard`, `Google`, `Quad9`, `Mullvad`, custom DoT, and TCP 853 latency test).
+- **Automatic Media Viewer Check & One-Click Install Prompt (NEW!):** Prompts first-time users to install the latest [Media Viewer](https://github.com/edizdar/MediaViewer) directly from GitHub if not yet installed.
 - **Universal TV & Box Compatibility (Android 7.0 – 16):** Works seamlessly across Android TV, Google TV, Xiaomi Mi Box/TV, Sony, Philips, TCL, Hisense, Nvidia Shield, Fire TV, and generic Amlogic/Rockchip Android Boxes.
 - **Stock Launcher Shield:** Combines `PendingIntent` (Android 14–16 BAL), smart retry, boot-reconnect check, and a `TYPE_ACCESSIBILITY_OVERLAY` transition shield so the stock launcher never flashes in front of you.
 - **Automatic Startup Update Notification Banner (NEW!):** One-shot, non-blocking check on launch (zero background polling) that shows a dismissible top banner with one-click **Download & Install** whenever a newer release is published on GitHub.

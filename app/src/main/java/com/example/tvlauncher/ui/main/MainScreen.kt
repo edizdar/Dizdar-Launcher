@@ -48,13 +48,19 @@ import androidx.compose.ui.focus.focusProperties
 import com.example.tvlauncher.data.AppInfo
 import com.example.tvlauncher.data.DefaultDataRepository
 import com.example.tvlauncher.data.GitHubApkApp
+import com.example.tvlauncher.data.PrivateDnsManager
 import com.example.tvlauncher.data.ReleaseInfo
 import com.example.tvlauncher.data.UpdateChecker
 import com.example.tvlauncher.theme.*
 import com.example.tvlauncher.ui.main.components.OledScreensaverOverlay
+import com.example.tvlauncher.ui.main.components.aboutAndUpdatesSection
+import com.example.tvlauncher.ui.main.components.appsManagementSection
 import com.example.tvlauncher.ui.main.components.githubApkAppsSection
+import com.example.tvlauncher.ui.main.components.languageSettingsSection
+import com.example.tvlauncher.ui.main.components.privateDnsSettingsSection
 import com.example.tvlauncher.ui.main.components.screensaverFolderSection
-import com.example.tvlauncher.ui.main.components.screensaverMainSettingsItem
+import com.example.tvlauncher.ui.main.components.screensaverSubMenuSection
+import com.example.tvlauncher.ui.main.components.settingsMainCategoryMenu
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import kotlinx.coroutines.launch
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -272,6 +278,7 @@ internal fun MainScreen(
   val githubAppsStatus by viewModel.githubAppsStatus.collectAsStateWithLifecycle()
   val downloadingGithubRepo by viewModel.downloadingGithubRepo.collectAsStateWithLifecycle()
   var updateBannerDismissed by remember { mutableStateOf(false) }
+  var mediaViewerPromptDismissed by remember { mutableStateOf(false) }
 
   // One-shot non-blocking startup update notification check (zero background polling)
   LaunchedEffect(Unit) {
@@ -1319,6 +1326,95 @@ internal fun MainScreen(
           showLauncherSettingsDialog = false 
         }
       )
+    }
+
+    // Automatic Media Viewer check & install prompt when not yet installed on the TV
+    if (!isMediaViewerInstalled && !mediaViewerPromptDismissed && !showLauncherSettingsDialog && !showInputsDialog && !showOptionsDialog && !showScreensaver) {
+      val mvInstallFocus = remember { FocusRequester() }
+      LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(180)
+        runCatching { mvInstallFocus.requestFocus() }
+      }
+      androidx.compose.ui.window.Dialog(onDismissRequest = { mediaViewerPromptDismissed = true }) {
+        Surface(
+          shape = RoundedCornerShape(18.dp),
+          color = Color(0xF5080D1B),
+          border = BorderStroke(1.5.dp, AccentCyan),
+          modifier = Modifier.width(440.dp)
+        ) {
+          Column(
+            modifier = Modifier.padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+          ) {
+            Text(
+              text = if (isEnglish) "🎬 Media Viewer Not Installed" else "🎬 Media Viewer Kurulu Değil",
+              color = AccentCyan,
+              fontWeight = FontWeight.Black,
+              style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+              text = if (isEnglish) {
+                "Media Viewer is recommended for opening USB drives, videos, photos, and media files on your TV. Install the latest version in one click."
+              } else {
+                "USB bellek, video, fotoğraf ve medya dosyalarını TV'de sorunsuz açmak için Media Viewer uygulamasının kurulması önerilir. Son sürümü tek tıkla indirip kurabilirsiniz."
+              },
+              color = TextPrimary,
+              style = MaterialTheme.typography.bodySmall
+            )
+            if (!mediaViewerStatus.isNullOrBlank()) {
+              Text(
+                text = mediaViewerStatus ?: "",
+                color = AccentCyan,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.bodySmall
+              )
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              var isInstallFoc by remember { mutableStateOf(false) }
+              var isLaterFoc by remember { mutableStateOf(false) }
+              Surface(
+                onClick = { viewModel.openOrInstallMediaViewer(context) },
+                modifier = Modifier
+                  .weight(1.4f)
+                  .focusRequester(mvInstallFocus)
+                  .onFocusChanged { isInstallFoc = it.isFocused },
+                shape = RoundedCornerShape(10.dp),
+                color = if (isInstallFoc) Color.White else AccentCyan
+              ) {
+                Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                  Text(
+                    text = if (isEnglish) "⬇ Download & Install" else "⬇ İndir ve Kur",
+                    color = BgStart,
+                    fontWeight = FontWeight.Black,
+                    style = MaterialTheme.typography.bodySmall
+                  )
+                }
+              }
+              Surface(
+                onClick = { mediaViewerPromptDismissed = true },
+                modifier = Modifier
+                  .weight(0.8f)
+                  .onFocusChanged { isLaterFoc = it.isFocused },
+                shape = RoundedCornerShape(10.dp),
+                color = if (isLaterFoc) CardBgFocused else SearchBarBg,
+                border = BorderStroke(1.dp, if (isLaterFoc) AccentCyan else Color(0x28FFFFFF))
+              ) {
+                Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                  Text(
+                    text = if (isEnglish) "Later" else "Sonra",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodySmall
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
     }
 
     // Lightweight Photo / OLED Screensaver Overlay
@@ -2530,22 +2626,31 @@ fun LauncherSettingsDrawer(
   var isFirstComposition by remember { mutableStateOf(true) }
   var lastSection by remember { mutableStateOf(currentSection) }
   
-  BackHandler(enabled = true) {
-    if (currentSection != "main" && currentSection != initialSection) {
-      try { closeButtonFocusRequester.requestFocus() } catch (e: Exception) {}
-      currentSection = "main"
-    } else {
+  fun navigateBackInSettings() {
+    if (currentSection == "main" || (initialSection != "main" && currentSection == initialSection)) {
       onDismiss()
+      return
+    }
+    try { closeButtonFocusRequester.requestFocus() } catch (_: Exception) {}
+    currentSection = when (currentSection) {
+      "hide_apps", "github_apps" -> "apps"
+      "color_picker" -> "appearance"
+      "screensaver_folder" -> "screensaver"
+      else -> "main"
     }
   }
 
+  BackHandler(enabled = true) {
+    navigateBackInSettings()
+  }
+
   LaunchedEffect(currentSection, resumeTrigger) {
-    kotlinx.coroutines.delay(200)
+    kotlinx.coroutines.delay(35)
     
     val targetRequester = when (currentSection) {
       "hide_apps" -> hideAppsSectionFocusRequester
       "color_picker" -> colorPickerSectionFocusRequester
-      "screensaver_folder", "github_apps" -> extraSectionFocusRequester
+      "screensaver_folder", "github_apps", "apps", "screensaver", "private_dns", "language", "about", "system" -> extraSectionFocusRequester
       else -> mainSectionFocusRequester
     }
 
@@ -2557,17 +2662,12 @@ fun LauncherSettingsDrawer(
       } catch (e: Exception) {
         try { closeButtonFocusRequester.requestFocus() } catch (ex: Exception) {}
       }
-      // Retry first item after a short delay in case measuring was in progress
-      kotlinx.coroutines.delay(100)
+    } else {
       try {
         targetRequester.requestFocus()
       } catch (e: Exception) {
         try { closeButtonFocusRequester.requestFocus() } catch (ex: Exception) {}
       }
-    } else {
-      try {
-        closeButtonFocusRequester.requestFocus()
-      } catch (e: Exception) {}
     }
   }
 
@@ -2585,7 +2685,15 @@ fun LauncherSettingsDrawer(
     Surface(
       modifier = modifier
         .fillMaxHeight()
-        .width(280.dp)
+        .width(330.dp)
+        .onPreviewKeyEvent { ev ->
+          if (ev.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN &&
+            ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BACK
+          ) {
+            navigateBackInSettings()
+            true
+          } else false
+        }
         .clickable(
           interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
           indication = null,
@@ -2615,10 +2723,7 @@ fun LauncherSettingsDrawer(
             Row(verticalAlignment = Alignment.CenterVertically) {
               if (currentSection != "main") {
                 Surface(
-                  onClick = {
-                    try { closeButtonFocusRequester.requestFocus() } catch (e: Exception) {}
-                    currentSection = "main"
-                  },
+                  onClick = { navigateBackInSettings() },
                   shape = CircleShape,
                   color = Color.Transparent,
                   modifier = Modifier.size(28.dp)
@@ -2631,6 +2736,13 @@ fun LauncherSettingsDrawer(
               }
               Text(
                 text = when (currentSection) {
+                  "appearance" -> if (isEnglish) "APPEARANCE & THEME" else "GÖRÜNÜM & TEMA"
+                  "apps" -> if (isEnglish) "APPS & STORE" else "UYGULAMALAR & MAĞAZA"
+                  "screensaver" -> if (isEnglish) "SCREENSAVER" else "EKRAN KORUYUCU"
+                  "private_dns" -> if (isEnglish) "PRIVATE DNS (DoT)" else "ÖZEL DNS (DoT)"
+                  "language" -> if (isEnglish) "LANGUAGE / DİL" else "DİL / LANGUAGE"
+                  "system" -> if (isEnglish) "SYSTEM & DEFAULT" else "SİSTEM & VARSAYILAN"
+                  "about" -> if (isEnglish) "UPDATES & ABOUT" else "GÜNCELLEME & HAKKINDA"
                   "hide_apps" -> if (isEnglish) "HIDE APPS" else "UYGULAMALARI GİZLE"
                   "color_picker" -> if (isEnglish) "COLOR PICKER" else "RENK SEÇİCİ"
                   "screensaver_folder" -> if (isEnglish) "SCREENSAVER FOLDER" else "EKRAN KORUYUCU DİZİNİ"
@@ -2662,11 +2774,38 @@ fun LauncherSettingsDrawer(
           }
 
           // Options container
+          val settingsContext = LocalContext.current
+          val dnsLiveSummary = remember(currentSection) {
+            val st = PrivateDnsManager.readState(settingsContext)
+            when {
+              !st.isSupported -> "Android 9+"
+              st.mode == PrivateDnsManager.MODE_HOSTNAME && st.specifier.isNotBlank() -> st.specifier
+              st.mode == PrivateDnsManager.MODE_OFF -> if (isEnglish) "Off" else "Kapalı"
+              else -> if (isEnglish) "Automatic" else "Otomatik"
+            }
+          }
+          val currentAppVersion = remember { UpdateChecker.getCurrentVersionName(settingsContext) }
+
           LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
           ) {
             if (currentSection == "main") {
+              settingsMainCategoryMenu(
+                isEnglish = isEnglish,
+                gridColumns = currentColumns,
+                presetTheme = currentTheme,
+                screensaverTimeoutMin = screensaverTimeoutMin,
+                dnsSummary = dnsLiveSummary,
+                appVersion = currentAppVersion,
+                hasUpdateAvailable = availableRelease?.isUpdateAvailable == true,
+                firstFocusRequester = mainSectionFocusRequester,
+                onSelectCategory = { cat ->
+                  try { closeButtonFocusRequester.requestFocus() } catch (_: Exception) {}
+                  currentSection = cat
+                }
+              )
+            } else if (currentSection == "appearance") {
               // 1. Grid Size Section
               item(key = "grid_size") {
                 Column {
@@ -3030,45 +3169,7 @@ fun LauncherSettingsDrawer(
                 }
               }
 
-              // 4. Hide Apps Manager Button
-              item(key = "hide_apps") {
-                Column {
-                  Text(
-                    text = "UYGULAMA YÖNETİMİ",
-                    color = TextSecondary,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.labelSmall
-                  )
-                  Spacer(modifier = Modifier.height(6.dp))
-
-                  var isHideAppsFocused by remember { mutableStateOf(false) }
-                  Surface(
-                    onClick = {
-                      try { closeButtonFocusRequester.requestFocus() } catch (e: Exception) {}
-                      currentSection = "hide_apps"
-                    },
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .onFocusChanged { isHideAppsFocused = it.isFocused },
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (isHideAppsFocused) CardBgFocused else SearchBarBg,
-                    border = BorderStroke(1.dp, if (isHideAppsFocused) AccentCyan else Color(0x11FFFFFF))
-                  ) {
-                    Box(
-                      modifier = Modifier.padding(vertical = 10.dp),
-                      contentAlignment = Alignment.Center
-                    ) {
-                      Text(
-                        text = "Uygulamaları Gizle / Göster",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodyMedium
-                      )
-                    }
-                  }
-                }
-              }
-
+            } else if (currentSection == "system") {
               // 5. Default Launcher Manager Options
               item(key = "default_launcher") {
                 Column {
@@ -3087,6 +3188,7 @@ fun LauncherSettingsDrawer(
                       onClick = onOpenAccessibilitySettings,
                       modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(extraSectionFocusRequester)
                         .onFocusChanged { isSetDefaultFocused = it.isFocused },
                       shape = RoundedCornerShape(8.dp),
                       color = if (isSetDefaultFocused) CardBgFocused else SearchBarBg,
@@ -3219,33 +3321,58 @@ fun LauncherSettingsDrawer(
                 }
               }
 
-              // Lightweight Screensaver, Language, Update Check & About
-              screensaverMainSettingsItem(
+            } else if (currentSection == "apps") {
+              appsManagementSection(
                 isEnglish = isEnglish,
                 isBrowserRemoved = isBrowserRemoved,
                 isFileManagerRemoved = isFileManagerRemoved,
                 isMediaViewerInstalled = isMediaViewerInstalled,
                 mediaViewerStatus = mediaViewerStatus,
-                screensaverTimeoutMin = screensaverTimeoutMin,
-                screensaverFolder = screensaverFolder,
-                updateStatusMessage = updateStatusMessage,
-                availableRelease = availableRelease,
-                isCheckingUpdate = isCheckingUpdate,
-                onLanguageSelected = onLanguageSelected,
-                onToggleBrowserRemoved = onToggleBrowserRemoved,
-                onToggleFileManagerRemoved = onToggleFileManagerRemoved,
-                onMediaViewerClick = onMediaViewerClick,
+                focusRequester = extraSectionFocusRequester,
+                onOpenHideApps = {
+                  try { closeButtonFocusRequester.requestFocus() } catch (_: Exception) {}
+                  currentSection = "hide_apps"
+                },
                 onOpenGithubApps = {
                   try { closeButtonFocusRequester.requestFocus() } catch (_: Exception) {}
                   currentSection = "github_apps"
                   onLoadGithubApps(false)
                 },
+                onMediaViewerClick = onMediaViewerClick,
+                onToggleBrowserRemoved = onToggleBrowserRemoved,
+                onToggleFileManagerRemoved = onToggleFileManagerRemoved
+              )
+            } else if (currentSection == "screensaver") {
+              screensaverSubMenuSection(
+                isEnglish = isEnglish,
+                screensaverTimeoutMin = screensaverTimeoutMin,
+                screensaverFolder = screensaverFolder,
+                focusRequester = extraSectionFocusRequester,
                 onScreensaverTimeoutSelected = onScreensaverTimeoutSelected,
                 onOpenFolderSettings = {
                   try { closeButtonFocusRequester.requestFocus() } catch (_: Exception) {}
                   currentSection = "screensaver_folder"
                 },
-                onStartScreensaverNow = onStartScreensaverNow,
+                onStartScreensaverNow = onStartScreensaverNow
+              )
+            } else if (currentSection == "private_dns") {
+              privateDnsSettingsSection(
+                isEnglish = isEnglish,
+                focusRequester = extraSectionFocusRequester
+              )
+            } else if (currentSection == "language") {
+              languageSettingsSection(
+                isEnglish = isEnglish,
+                focusRequester = extraSectionFocusRequester,
+                onLanguageSelected = onLanguageSelected
+              )
+            } else if (currentSection == "about") {
+              aboutAndUpdatesSection(
+                isEnglish = isEnglish,
+                updateStatusMessage = updateStatusMessage,
+                availableRelease = availableRelease,
+                isCheckingUpdate = isCheckingUpdate,
+                focusRequester = extraSectionFocusRequester,
                 onCheckUpdates = onCheckUpdates,
                 onInstallUpdate = onInstallUpdate
               )
@@ -3272,7 +3399,7 @@ fun LauncherSettingsDrawer(
                 onSelectPresetFolder = { folder ->
                   browsingFolderPath = null
                   onSelectScreensaverFolder(folder)
-                  currentSection = "main"
+                  currentSection = "screensaver"
                 }
               )
             } else if (currentSection == "color_picker") {

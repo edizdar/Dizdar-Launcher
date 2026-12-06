@@ -150,8 +150,9 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
       }
     }
     
-    // Add built-in removable Dizdar Browser unless user removed it
-    if (!BrowserPrefs.isBrowserRemoved(context)) {
+    // Add built-in removable Dizdar Browser unless user removed it OR standalone Dizdar TV Browser is installed
+    val hasStandaloneBrowser = appInfos.any { it.packageName == "com.eroldizdar.dizdartvbrowser" }
+    if (!BrowserPrefs.isBrowserRemoved(context) && !hasStandaloneBrowser) {
       val browserIcon = ContextCompat.getDrawable(context, R.drawable.ic_dizdar_browser)
       val browserBanner = ContextCompat.getDrawable(context, R.drawable.banner_dizdar_browser)
       if (browserIcon != null) {
@@ -168,8 +169,9 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
       }
     }
 
-    // Add built-in removable Dizdar Dosya (TV File Manager) unless user removed it
-    if (!FileManagerPrefs.isRemoved(context)) {
+    // Add built-in removable Dizdar Dosya unless user removed it OR standalone Dizdar Dosya is installed
+    val hasStandaloneFiles = appInfos.any { it.packageName == "com.eroldizdar.dizdardosya" }
+    if (!FileManagerPrefs.isRemoved(context) && !hasStandaloneFiles) {
       val filesIcon = ContextCompat.getDrawable(context, R.drawable.ic_dizdar_files)
       val filesBanner = ContextCompat.getDrawable(context, R.drawable.banner_dizdar_files)
       if (filesIcon != null) {
