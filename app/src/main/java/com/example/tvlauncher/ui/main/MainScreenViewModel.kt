@@ -11,6 +11,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.tvlauncher.browser.BrowserPrefs
 import com.example.tvlauncher.browser.TvBrowserActivity
+import com.example.tvlauncher.files.FileManagerPrefs
+import com.example.tvlauncher.files.TvFileManagerActivity
 import com.example.tvlauncher.data.AppInfo
 import com.example.tvlauncher.data.DataRepository
 import com.example.tvlauncher.data.ReleaseInfo
@@ -221,6 +223,9 @@ class MainScreenViewModel(
   private val _isBrowserRemoved = MutableStateFlow(BrowserPrefs.isBrowserRemoved(context))
   val isBrowserRemoved: StateFlow<Boolean> = _isBrowserRemoved
 
+  private val _isFileManagerRemoved = MutableStateFlow(FileManagerPrefs.isRemoved(context))
+  val isFileManagerRemoved: StateFlow<Boolean> = _isFileManagerRemoved
+
   private val _isMediaViewerInstalled = MutableStateFlow(UpdateChecker.isPackageInstalled(context, UpdateChecker.MEDIA_VIEWER_PACKAGE))
   val isMediaViewerInstalled: StateFlow<Boolean> = _isMediaViewerInstalled
 
@@ -266,8 +271,9 @@ class MainScreenViewModel(
     combine(_allApps, _favorites, _customOrder, _sortType, _hiddenApps) { apps, favs, order, sort, hidden ->
       arrayOf(apps, favs, order, sort, hidden)
     },
-    _isBrowserRemoved
-  ) { base, browserRemoved ->
+    _isBrowserRemoved,
+    _isFileManagerRemoved
+  ) { base, browserRemoved, filesRemoved ->
     @Suppress("UNCHECKED_CAST")
     val apps = base[0] as List<AppInfo>
     @Suppress("UNCHECKED_CAST")
@@ -278,7 +284,8 @@ class MainScreenViewModel(
 
     val visibleApps = apps.filter { app ->
       !hidden.contains(app.packageName) &&
-        !(browserRemoved && app.packageName == BrowserPrefs.VIRTUAL_PACKAGE)
+        !(browserRemoved && app.packageName == BrowserPrefs.VIRTUAL_PACKAGE) &&
+        !(filesRemoved && app.packageName == FileManagerPrefs.VIRTUAL_PACKAGE)
     }
     if (visibleApps.isEmpty() && apps.isNotEmpty()) {
       Success(emptyList())
@@ -314,6 +321,41 @@ class MainScreenViewModel(
       ctx,
       if (isEn) "Dizdar Browser removed and all browser data cleared." else "Dizdar Browser kaldırıldı ve tüm tarayıcı verileri silindi.",
       Toast.LENGTH_LONG
+    ).show()
+  }
+
+  fun removeInternalFileManager(ctx: Context) {
+    FileManagerPrefs.remove(ctx)
+    _isFileManagerRemoved.value = true
+    val isEn = _appLanguage.value == "en"
+    Toast.makeText(
+      ctx,
+      if (isEn) "Dizdar Dosya removed." else "Dizdar Dosya kaldırıldı.",
+      Toast.LENGTH_SHORT
+    ).show()
+  }
+
+  fun restoreInternalFileManager(ctx: Context) {
+    FileManagerPrefs.restore(ctx)
+    _isFileManagerRemoved.value = false
+    if (_allApps.value.none { it.packageName == FileManagerPrefs.VIRTUAL_PACKAGE }) {
+      val icon = androidx.core.content.ContextCompat.getDrawable(ctx, com.example.tvlauncher.R.drawable.ic_dizdar_files)
+      if (icon != null) {
+        _allApps.value = _allApps.value + AppInfo(
+          label = "Dizdar Dosya",
+          packageName = FileManagerPrefs.VIRTUAL_PACKAGE,
+          activityName = "com.example.tvlauncher.files.TvFileManagerActivity",
+          icon = icon,
+          banner = null,
+          cardBackgroundColor = 0xFF0D2E23.toInt()
+        )
+      }
+    }
+    val isEn = _appLanguage.value == "en"
+    Toast.makeText(
+      ctx,
+      if (isEn) "Dizdar Dosya restored." else "Dizdar Dosya geri yüklendi.",
+      Toast.LENGTH_SHORT
     ).show()
   }
 
@@ -356,7 +398,7 @@ class MainScreenViewModel(
     BrowserPrefs.restoreBrowser(ctx)
     _isBrowserRemoved.value = false
     if (_allApps.value.none { it.packageName == BrowserPrefs.VIRTUAL_PACKAGE }) {
-      val icon = androidx.core.content.ContextCompat.getDrawable(ctx, com.example.tvlauncher.R.drawable.ic_launcher)
+      val icon = androidx.core.content.ContextCompat.getDrawable(ctx, com.example.tvlauncher.R.drawable.ic_dizdar_browser)
       if (icon != null) {
         _allApps.value = _allApps.value + AppInfo(
           label = "Dizdar Browser",
@@ -364,7 +406,7 @@ class MainScreenViewModel(
           activityName = "com.example.tvlauncher.browser.TvBrowserActivity",
           icon = icon,
           banner = null,
-          cardBackgroundColor = 0xFF0E2A47.toInt()
+          cardBackgroundColor = 0xFF0B223D.toInt()
         )
       }
     }
@@ -702,6 +744,10 @@ class MainScreenViewModel(
       removeInternalBrowser(context)
       return
     }
+    if (packageName == FileManagerPrefs.VIRTUAL_PACKAGE) {
+      removeInternalFileManager(context)
+      return
+    }
     try {
       val intent = Intent(Intent.ACTION_DELETE).apply {
         data = Uri.parse("package:$packageName")
@@ -722,6 +768,17 @@ class MainScreenViewModel(
         context.startActivity(intent)
       } catch (e: Exception) {
         Toast.makeText(context, "Tarayıcı başlatılamadı: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+      }
+      return
+    }
+    if (app.packageName == FileManagerPrefs.VIRTUAL_PACKAGE) {
+      try {
+        val intent = Intent(context, TvFileManagerActivity::class.java).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+      } catch (e: Exception) {
+        Toast.makeText(context, "Dosya yöneticisi başlatılamadı: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
       }
       return
     }

@@ -261,6 +261,7 @@ internal fun MainScreen(
   val availableRelease by viewModel.availableRelease.collectAsStateWithLifecycle()
   val updateStatusMessage by viewModel.updateStatusMessage.collectAsStateWithLifecycle()
   val isBrowserRemoved by viewModel.isBrowserRemoved.collectAsStateWithLifecycle()
+  val isFileManagerRemoved by viewModel.isFileManagerRemoved.collectAsStateWithLifecycle()
   val isMediaViewerInstalled by viewModel.isMediaViewerInstalled.collectAsStateWithLifecycle()
   val mediaViewerStatus by viewModel.mediaViewerStatus.collectAsStateWithLifecycle()
 
@@ -1160,6 +1161,7 @@ internal fun MainScreen(
         hasStorageAccess = viewModel.hasAllFilesAccess(context),
         isEnglish = isEnglish,
         isBrowserRemoved = isBrowserRemoved,
+        isFileManagerRemoved = isFileManagerRemoved,
         isMediaViewerInstalled = isMediaViewerInstalled,
         mediaViewerStatus = mediaViewerStatus,
         updateStatusMessage = updateStatusMessage,
@@ -1171,6 +1173,13 @@ internal fun MainScreen(
             viewModel.restoreInternalBrowser(context)
           } else {
             viewModel.removeInternalBrowser(context)
+          }
+        },
+        onToggleFileManagerRemoved = {
+          if (isFileManagerRemoved) {
+            viewModel.restoreInternalFileManager(context)
+          } else {
+            viewModel.removeInternalFileManager(context)
           }
         },
         onMediaViewerClick = { viewModel.openOrInstallMediaViewer(context) },
@@ -2378,6 +2387,7 @@ fun LauncherSettingsDrawer(
   hasStorageAccess: Boolean = true,
   isEnglish: Boolean = false,
   isBrowserRemoved: Boolean = false,
+  isFileManagerRemoved: Boolean = false,
   isMediaViewerInstalled: Boolean = false,
   mediaViewerStatus: String? = null,
   updateStatusMessage: String? = null,
@@ -2385,6 +2395,7 @@ fun LauncherSettingsDrawer(
   isCheckingUpdate: Boolean = false,
   onLanguageSelected: (String) -> Unit = {},
   onToggleBrowserRemoved: () -> Unit = {},
+  onToggleFileManagerRemoved: () -> Unit = {},
   onMediaViewerClick: () -> Unit = {},
   onScreensaverTimeoutSelected: (Int) -> Unit = {},
   onRequestStoragePermission: () -> Unit = {},
@@ -3100,6 +3111,7 @@ fun LauncherSettingsDrawer(
               screensaverMainSettingsItem(
                 isEnglish = isEnglish,
                 isBrowserRemoved = isBrowserRemoved,
+                isFileManagerRemoved = isFileManagerRemoved,
                 isMediaViewerInstalled = isMediaViewerInstalled,
                 mediaViewerStatus = mediaViewerStatus,
                 screensaverTimeoutMin = screensaverTimeoutMin,
@@ -3109,6 +3121,7 @@ fun LauncherSettingsDrawer(
                 isCheckingUpdate = isCheckingUpdate,
                 onLanguageSelected = onLanguageSelected,
                 onToggleBrowserRemoved = onToggleBrowserRemoved,
+                onToggleFileManagerRemoved = onToggleFileManagerRemoved,
                 onMediaViewerClick = onMediaViewerClick,
                 onScreensaverTimeoutSelected = onScreensaverTimeoutSelected,
                 onOpenFolderSettings = {

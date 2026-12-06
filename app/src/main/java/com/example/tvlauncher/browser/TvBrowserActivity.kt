@@ -59,9 +59,13 @@ class TvBrowserActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val initialUrl = intent?.getStringExtra("initial_url")
         setContent {
             TvLauncherTheme {
-                TvBrowserScreen(onCloseBrowser = { finishAndRemoveTask() })
+                TvBrowserScreen(
+                    initialUrl = initialUrl,
+                    onCloseBrowser = { finishAndRemoveTask() }
+                )
             }
         }
     }
@@ -74,7 +78,10 @@ class TvBrowserActivity : ComponentActivity() {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun TvBrowserScreen(onCloseBrowser: () -> Unit) {
+private fun TvBrowserScreen(
+    initialUrl: String? = null,
+    onCloseBrowser: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -108,12 +115,22 @@ private fun TvBrowserScreen(onCloseBrowser: () -> Unit) {
     val addressBarFocus = remember { FocusRequester() }
     val isCurrentBookmarked = currentUrl.isNotBlank() && bookmarks.any { it.url.equals(currentUrl, ignoreCase = true) }
 
-    // Focus the address / search bar immediately when browser opens
-    LaunchedEffect(Unit) {
+    // Focus the address / search bar immediately, or open initialUrl if provided (e.g. Cloud Storage)
+    LaunchedEffect(initialUrl) {
         delay(250)
-        try {
-            addressEditTextRef?.requestFocus()
-        } catch (_: Exception) {}
+        if (!initialUrl.isNullOrBlank()) {
+            val targetUrl = StreamSniffer.normalizeInputToUrl(initialUrl)
+            addressText = targetUrl
+            addressEditTextRef?.setText(targetUrl)
+            currentUrl = targetUrl
+            hasLoadedAnyPage = true
+            isCursorMode = true
+            webViewRef?.loadUrl(targetUrl)
+        } else {
+            try {
+                addressEditTextRef?.requestFocus()
+            } catch (_: Exception) {}
+        }
     }
 
     LaunchedEffect(showSideStreamPrompt) {
@@ -344,6 +361,25 @@ private fun TvBrowserScreen(onCloseBrowser: () -> Unit) {
                     ToolbarButton(
                         text = "↻",
                         onClick = { webViewRef?.reload() }
+                    )
+                    ToolbarButton(
+                        text = "⌂",
+                        onClick = {
+                            hideKeyboard()
+                            try {
+                                webViewRef?.stopLoading()
+                                webViewRef?.loadUrl("about:blank")
+                            } catch (_: Exception) {}
+                            detectedStreams.clear()
+                            showSideStreamPrompt = false
+                            dismissedSidePromptForUrl = ""
+                            currentUrl = ""
+                            addressText = ""
+                            addressEditTextRef?.setText("")
+                            isCursorMode = false
+                            hasLoadedAnyPage = false
+                            addressEditTextRef?.requestFocus()
+                        }
                     )
 
                     // Native Android EditText — works reliably with every Android TV remote & Gboard TV

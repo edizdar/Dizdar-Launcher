@@ -29,6 +29,7 @@ import com.example.tvlauncher.theme.*
 fun LazyListScope.screensaverMainSettingsItem(
     isEnglish: Boolean,
     isBrowserRemoved: Boolean,
+    isFileManagerRemoved: Boolean,
     isMediaViewerInstalled: Boolean,
     mediaViewerStatus: String?,
     screensaverTimeoutMin: Int,
@@ -38,6 +39,7 @@ fun LazyListScope.screensaverMainSettingsItem(
     isCheckingUpdate: Boolean,
     onLanguageSelected: (String) -> Unit,
     onToggleBrowserRemoved: () -> Unit,
+    onToggleFileManagerRemoved: () -> Unit,
     onMediaViewerClick: () -> Unit,
     onScreensaverTimeoutSelected: (Int) -> Unit,
     onOpenFolderSettings: () -> Unit,
@@ -171,6 +173,16 @@ fun LazyListScope.screensaverMainSettingsItem(
                 },
                 onClick = onToggleBrowserRemoved,
                 highlight = isBrowserRemoved
+            )
+            LightweightSettingsButton(
+                text = when {
+                    isFileManagerRemoved && isEnglish -> "Restore Dizdar Files"
+                    isFileManagerRemoved -> "Dizdar Dosya'yı Geri Yükle"
+                    isEnglish -> "Remove Dizdar Files"
+                    else -> "Dizdar Dosya'yı Kaldır"
+                },
+                onClick = onToggleFileManagerRemoved,
+                highlight = isFileManagerRemoved
             )
             LightweightSettingsButton(
                 text = when {

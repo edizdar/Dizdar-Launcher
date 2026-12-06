@@ -6,6 +6,7 @@ import android.content.pm.ResolveInfo
 import androidx.core.content.ContextCompat
 import com.example.tvlauncher.R
 import com.example.tvlauncher.browser.BrowserPrefs
+import com.example.tvlauncher.files.FileManagerPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -151,7 +152,7 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
     
     // Add built-in removable Dizdar Browser unless user removed it
     if (!BrowserPrefs.isBrowserRemoved(context)) {
-      val browserIcon = ContextCompat.getDrawable(context, R.drawable.ic_launcher)
+      val browserIcon = ContextCompat.getDrawable(context, R.drawable.ic_dizdar_browser)
       if (browserIcon != null) {
         appInfos.add(
           AppInfo(
@@ -160,7 +161,24 @@ class DefaultDataRepository(private val context: Context) : DataRepository {
             activityName = "com.example.tvlauncher.browser.TvBrowserActivity",
             icon = browserIcon,
             banner = null,
-            cardBackgroundColor = 0xFF0E2A47.toInt()
+            cardBackgroundColor = 0xFF0B223D.toInt()
+          )
+        )
+      }
+    }
+
+    // Add built-in removable Dizdar Dosya (TV File Manager) unless user removed it
+    if (!FileManagerPrefs.isRemoved(context)) {
+      val filesIcon = ContextCompat.getDrawable(context, R.drawable.ic_dizdar_files)
+      if (filesIcon != null) {
+        appInfos.add(
+          AppInfo(
+            label = "Dizdar Dosya",
+            packageName = FileManagerPrefs.VIRTUAL_PACKAGE,
+            activityName = "com.example.tvlauncher.files.TvFileManagerActivity",
+            icon = filesIcon,
+            banner = null,
+            cardBackgroundColor = 0xFF0D2E23.toInt()
           )
         )
       }
