@@ -32,6 +32,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -61,6 +62,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -73,6 +75,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.example.tvlauncher.R
@@ -245,6 +248,9 @@ private fun TvFileManagerScreen(
     var renamingFile by remember { mutableStateOf<File?>(null) }
     var showCloudDialog by remember { mutableStateOf(false) }
     var previewImageState by remember { mutableStateOf<PreviewImageState?>(null) }
+    var lastInteractedFilePath by remember { mutableStateOf<String?>(null) }
+    var restoreFocusNonce by remember { mutableStateOf(0) }
+    var wasOverlayOpen by remember { mutableStateOf(false) }
 
     var wifiServerUrl by remember { mutableStateOf<String?>(null) }
     var wifiQuickUrl by remember { mutableStateOf<String?>(null) }
@@ -498,6 +504,7 @@ private fun TvFileManagerScreen(
     }
 
     fun openFile(file: File, forceExternal: Boolean = false, explicitImageList: List<File>? = null) {
+        lastInteractedFilePath = file.absolutePath
         val ext = file.extension.lowercase()
         if (ext == "zip") {
             selectedFileForMenu = file
@@ -718,6 +725,13 @@ private fun TvFileManagerScreen(
         showCloudDialog ||
         isBusyOperation
 
+    LaunchedEffect(anyOverlayOpen) {
+        if (wasOverlayOpen && !anyOverlayOpen) {
+            restoreFocusNonce++
+        }
+        wasOverlayOpen = anyOverlayOpen
+    }
+
     val hasActiveServer = wifiServerUrl != null || ftpServerUrl != null
 
     Box(
@@ -728,9 +742,7 @@ private fun TvFileManagerScreen(
             .imePadding()
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .focusProperties { canFocus = !anyOverlayOpen }
+            modifier = Modifier.fillMaxSize()
         ) {
             // Persistent Active Remote Server Banner (so user never forgets open LAN servers)
             if (hasActiveServer && activeView != FileManagerView.REMOTE) {
@@ -1019,6 +1031,8 @@ private fun TvFileManagerScreen(
                                             sortMode = sortMode,
                                             isGridView = isGridView,
                                             clipboardCount = clipboardFiles.size,
+                                            lastInteractedFilePath = lastInteractedFilePath,
+                                            restoreFocusNonce = restoreFocusNonce,
                                             onToggleSidebar = { compactSidebarOpen = !compactSidebarOpen },
                                             onNavigateBack = { navigateBack() },
                                             onGoParent = { p -> navigateTo(FileManagerView.BROWSER, category = null, dir = p) },
@@ -1098,7 +1112,10 @@ private fun TvFileManagerScreen(
                                                 else if (file.isDirectory) navigateTo(FileManagerView.BROWSER, category = null, dir = file)
                                                 else openFile(file)
                                             },
-                                            onItemMenu = { selectedFileForMenu = it }
+                                            onItemMenu = { file ->
+                                                lastInteractedFilePath = file.absolutePath
+                                                selectedFileForMenu = file
+                                            }
                                         )
                                     }
                                 }
@@ -1605,103 +1622,154 @@ private fun FileManagerSidebar(
         border = BorderStroke(1.dp, Color(0x18FFFFFF)),
         modifier = Modifier.width(196.dp).fillMaxHeight()
     ) {
-        Column(
+        val sideCategories = listOf(
+            QuickCategory.IMAGES,
+            QuickCategory.VIDEOS,
+            QuickCategory.MUSIC,
+            QuickCategory.DOCUMENTS,
+            QuickCategory.ARCHIVES,
+            QuickCategory.APKS
+        )
+        val dl = remember(internalRoot) {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) ?: internalRoot
+        }
+        val isDlActive = activeView == FileManagerView.BROWSER && activeCategory == null && currentDir.absolutePath == dl.absolutePath
+        val activeSidebarItemFocus = remember { FocusRequester() }
+        val homeFocus = remember { FocusRequester() }
+        val hasSpecificActiveItem = isDlActive ||
+            (activeView == FileManagerView.BROWSER && activeCategory == null && storageRoots.any { currentDir.absolutePath.startsWith(it.second) }) ||
+            (activeView == FileManagerView.BROWSER && activeCategory in sideCategories) ||
+            activeView == FileManagerView.ANALYSIS ||
+            activeView == FileManagerView.REMOTE ||
+            activeView == FileManagerView.BLUETOOTH ||
+            activeView == FileManagerView.TRASH
+        LazyColumn(
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 20.dp)
+                .focusProperties {
+                    onEnter = {
+                        val target = if (hasSpecificActiveItem) activeSidebarItemFocus else homeFocus
+                        runCatching { target.requestFocus() }
+                    }
+                }
+                .focusGroup()
         ) {
-            FileActionButton(
-                text = if (isEnglish) "Home" else "Ana Sayfa",
-                highlight = true,
-                verticalPadding = 5.dp,
-                onClick = onGoHome
-            )
-            Text(
-                text = if (isEnglish) "STORAGE" else "DEPOLAMA",
-                color = TextSecondary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp, start = 4.dp, bottom = 1.dp)
-            )
-            storageRoots.forEach { (label, path) ->
-                val isActive = activeView == FileManagerView.BROWSER && activeCategory == null && currentDir.absolutePath.startsWith(path)
+            item {
+                FileActionButton(
+                    text = if (isEnglish) "Home" else "Ana Sayfa",
+                    highlight = false,
+                    verticalPadding = 5.dp,
+                    modifier = Modifier.fillMaxWidth().focusRequester(homeFocus),
+                    onClick = onGoHome
+                )
+            }
+            item {
+                Text(
+                    text = if (isEnglish) "STORAGE" else "DEPOLAMA",
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp, start = 4.dp, bottom = 1.dp)
+                )
+            }
+            items(storageRoots.size) { idx ->
+                val (label, path) = storageRoots[idx]
+                val isActive = activeView == FileManagerView.BROWSER && activeCategory == null && !isDlActive && currentDir.absolutePath.startsWith(path)
                 FileActionButton(
                     text = label,
                     highlight = isActive,
                     verticalPadding = 5.dp,
+                    modifier = if (isActive) Modifier.fillMaxWidth().focusRequester(activeSidebarItemFocus) else Modifier.fillMaxWidth(),
                     onClick = { onOpenDir(File(path)) }
                 )
             }
-            Text(
-                text = if (isEnglish) "CATEGORIES" else "KATEGORİLER",
-                color = TextSecondary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp, start = 4.dp, bottom = 1.dp)
-            )
-            val sideCategories = listOf(
-                QuickCategory.IMAGES,
-                QuickCategory.VIDEOS,
-                QuickCategory.MUSIC,
-                QuickCategory.DOCUMENTS,
-                QuickCategory.ARCHIVES,
-                QuickCategory.APKS
-            )
-            sideCategories.forEach { cat ->
+            item {
+                Text(
+                    text = if (isEnglish) "CATEGORIES" else "KATEGORİLER",
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp, start = 4.dp, bottom = 1.dp)
+                )
+            }
+            items(sideCategories.size) { idx ->
+                val cat = sideCategories[idx]
                 val isActive = activeView == FileManagerView.BROWSER && activeCategory == cat
                 FileActionButton(
                     text = cat.label(isEnglish),
                     highlight = isActive,
                     verticalPadding = 5.dp,
+                    modifier = if (isActive) Modifier.fillMaxWidth().focusRequester(activeSidebarItemFocus) else Modifier.fillMaxWidth(),
                     onClick = { onOpenCategory(cat) }
                 )
             }
-            FileActionButton(
-                text = if (isEnglish) "Analysis" else "Analiz",
-                highlight = activeView == FileManagerView.ANALYSIS,
-                verticalPadding = 5.dp,
-                onClick = { onOpenView(FileManagerView.ANALYSIS) }
-            )
-            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) ?: internalRoot
-            val isDlActive = activeView == FileManagerView.BROWSER && activeCategory == null && currentDir.absolutePath == dl.absolutePath
-            FileActionButton(
-                text = if (isEnglish) "Downloads" else "İndirilenler",
-                highlight = isDlActive,
-                verticalPadding = 5.dp,
-                onClick = { onOpenDir(dl) }
-            )
-            Text(
-                text = if (isEnglish) "TOOLS" else "ARAÇLAR",
-                color = TextSecondary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp, start = 4.dp, bottom = 1.dp)
-            )
-            FileActionButton(
-                text = "Web & FTP",
-                highlight = activeView == FileManagerView.REMOTE,
-                verticalPadding = 5.dp,
-                onClick = { onOpenView(FileManagerView.REMOTE) }
-            )
-            FileActionButton(
-                text = "Bluetooth",
-                highlight = activeView == FileManagerView.BLUETOOTH,
-                verticalPadding = 5.dp,
-                onClick = { onOpenView(FileManagerView.BLUETOOTH) }
-            )
-            FileActionButton(
-                text = if (isEnglish) "Cloud Drive" else "Bulut Sürücü",
-                verticalPadding = 5.dp,
-                onClick = onOpenCloud
-            )
-            FileActionButton(
-                text = if (isEnglish) "Recycle Bin" else "Geri Dönüşüm",
-                highlight = activeView == FileManagerView.TRASH,
-                verticalPadding = 5.dp,
-                onClick = { onOpenView(FileManagerView.TRASH) }
-            )
+            item {
+                val isActive = activeView == FileManagerView.ANALYSIS
+                FileActionButton(
+                    text = if (isEnglish) "Analysis" else "Analiz",
+                    highlight = isActive,
+                    verticalPadding = 5.dp,
+                    modifier = if (isActive) Modifier.fillMaxWidth().focusRequester(activeSidebarItemFocus) else Modifier.fillMaxWidth(),
+                    onClick = { onOpenView(FileManagerView.ANALYSIS) }
+                )
+            }
+            item {
+                FileActionButton(
+                    text = if (isEnglish) "Downloads" else "İndirilenler",
+                    highlight = isDlActive,
+                    verticalPadding = 5.dp,
+                    modifier = if (isDlActive) Modifier.fillMaxWidth().focusRequester(activeSidebarItemFocus) else Modifier.fillMaxWidth(),
+                    onClick = { onOpenDir(dl) }
+                )
+            }
+            item {
+                Text(
+                    text = if (isEnglish) "TOOLS" else "ARAÇLAR",
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp, start = 4.dp, bottom = 1.dp)
+                )
+            }
+            item {
+                val isActive = activeView == FileManagerView.REMOTE
+                FileActionButton(
+                    text = "Web & FTP",
+                    highlight = isActive,
+                    verticalPadding = 5.dp,
+                    modifier = if (isActive) Modifier.fillMaxWidth().focusRequester(activeSidebarItemFocus) else Modifier.fillMaxWidth(),
+                    onClick = { onOpenView(FileManagerView.REMOTE) }
+                )
+            }
+            item {
+                val isActive = activeView == FileManagerView.BLUETOOTH
+                FileActionButton(
+                    text = "Bluetooth",
+                    highlight = isActive,
+                    verticalPadding = 5.dp,
+                    modifier = if (isActive) Modifier.fillMaxWidth().focusRequester(activeSidebarItemFocus) else Modifier.fillMaxWidth(),
+                    onClick = { onOpenView(FileManagerView.BLUETOOTH) }
+                )
+            }
+            item {
+                FileActionButton(
+                    text = if (isEnglish) "Cloud Drive" else "Bulut Sürücü",
+                    verticalPadding = 5.dp,
+                    onClick = onOpenCloud
+                )
+            }
+            item {
+                val isActive = activeView == FileManagerView.TRASH
+                FileActionButton(
+                    text = if (isEnglish) "Recycle Bin" else "Geri Dönüşüm",
+                    highlight = isActive,
+                    verticalPadding = 5.dp,
+                    modifier = if (isActive) Modifier.fillMaxWidth().focusRequester(activeSidebarItemFocus) else Modifier.fillMaxWidth(),
+                    onClick = { onOpenView(FileManagerView.TRASH) }
+                )
+            }
         }
     }
 }
@@ -1723,6 +1791,8 @@ private fun FileManagerBrowserView(
     sortMode: FileSortMode,
     isGridView: Boolean,
     clipboardCount: Int,
+    lastInteractedFilePath: String?,
+    restoreFocusNonce: Int,
     onToggleSidebar: () -> Unit,
     onNavigateBack: () -> Unit,
     onGoParent: (File) -> Unit,
@@ -1744,15 +1814,26 @@ private fun FileManagerBrowserView(
     onItemMenu: (File) -> Unit
 ) {
     val firstContentFocus = remember { FocusRequester() }
+    val backBtnFocus = remember { FocusRequester() }
     val filteredEntries = remember(entries, searchQuery) {
         val q = searchQuery.trim()
         if (q.isBlank()) entries else entries.filter { it.name.contains(q, ignoreCase = true) }
     }
+    val targetFocusIndex = remember(filteredEntries, lastInteractedFilePath) {
+        val idx = if (lastInteractedFilePath != null) {
+            filteredEntries.indexOfFirst { it.absolutePath == lastInteractedFilePath }
+        } else -1
+        if (idx >= 0) idx else 0
+    }
 
-    LaunchedEffect(currentDir.absolutePath, activeCategory, isScanning) {
+    LaunchedEffect(currentDir.absolutePath, activeCategory, isScanning, restoreFocusNonce) {
         if (!isScanning) {
-            delay(80)
-            runCatching { firstContentFocus.requestFocus() }
+            delay(60)
+            if (filteredEntries.isNotEmpty()) {
+                runCatching { firstContentFocus.requestFocus() }
+            } else {
+                runCatching { backBtnFocus.requestFocus() }
+            }
         }
     }
 
@@ -1835,7 +1916,7 @@ private fun FileManagerBrowserView(
                 FileActionButton(
                     text = if (isEnglish) "← Back" else "← Geri",
                     contentDesc = if (isEnglish) "Navigate back" else "Geri git",
-                    modifier = Modifier.wrapContentWidth(),
+                    modifier = Modifier.wrapContentWidth().focusRequester(backBtnFocus),
                     onClick = onNavigateBack
                 )
                 if (parentDir != null) {
@@ -1857,7 +1938,7 @@ private fun FileManagerBrowserView(
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                    modifier = if (isCompact) Modifier.horizontalScroll(rememberScrollState()) else Modifier
                 ) {
                     if (clipboardCount > 0 && activeCategory == null) {
                         FileActionButton(
@@ -1961,7 +2042,7 @@ private fun FileManagerBrowserView(
                     val file = filteredEntries[idx]
                     val isSelected = selectedPaths.contains(file.absolutePath)
                     var isFocused by remember { mutableStateOf(false) }
-                    val itemMod = if (idx == 0) Modifier.focusRequester(firstContentFocus) else Modifier
+                    val itemMod = if (idx == targetFocusIndex) Modifier.focusRequester(firstContentFocus) else Modifier
 
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Surface(
@@ -2051,14 +2132,6 @@ private fun FileManagerBrowserView(
                                 }
                             }
                         }
-                        if (!isSelectionMode) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            FileActionButton(
-                                text = if (isEnglish) "Options ⋮" else "Seçenekler ⋮",
-                                contentDesc = if (isEnglish) "Options for ${file.name}" else "${file.name} seçenekleri",
-                                onClick = { onItemMenu(file) }
-                            )
-                        }
                     }
                 }
             }
@@ -2069,7 +2142,7 @@ private fun FileManagerBrowserView(
                     val file = filteredEntries[idx]
                     val isSelected = selectedPaths.contains(file.absolutePath)
                     var isFocused by remember { mutableStateOf(false) }
-                    val itemMod = if (idx == 0) Modifier.focusRequester(firstContentFocus) else Modifier
+                    val itemMod = if (idx == targetFocusIndex) Modifier.focusRequester(firstContentFocus) else Modifier
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2900,106 +2973,122 @@ private fun FileImagePreviewOverlay(
         runCatching { viewerFocus.requestFocus() }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xF804060D))
-            .focusRequester(viewerFocus)
-            .focusable()
-            .onKeyEvent { ev ->
-                if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-                    when (ev.nativeKeyEvent.keyCode) {
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            if (imageList.size > 1 && currentIdx in imageList.indices) {
-                                onSelectImage(imageList[(currentIdx + 1) % imageList.size])
-                            }
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            if (imageList.size > 1 && currentIdx in imageList.indices) {
-                                onSelectImage(imageList[(currentIdx - 1 + imageList.size) % imageList.size])
-                            }
-                            true
-                        }
-                        else -> false
-                    }
-                } else false
-            }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        val bmp = bitmap
-        if (bmp != null) {
-            Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = currentPreview.name,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 16.dp, bottom = 70.dp, start = 24.dp, end = 24.dp)
-            )
-        } else if (isLoadingBitmap) {
-            CircularProgressIndicator(color = AccentCyan, modifier = Modifier.align(Alignment.Center))
-        } else {
-            Text(
-                text = if (isEnglish) "Could not load image or file is corrupted." else "Resim yüklenemedi veya dosya bozuk.",
-                color = TextSecondary,
-                modifier = Modifier.align(Alignment.Center)
-            )
-        }
-
-        Row(
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(Color(0xCC060913))
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .background(Color(0xF804060D))
+                .focusRequester(viewerFocus)
+                .focusable()
+                .onKeyEvent { ev ->
+                    if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                        when (ev.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                if (imageList.size > 1 && currentIdx in imageList.indices) {
+                                    onSelectImage(imageList[(currentIdx + 1) % imageList.size])
+                                }
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                if (imageList.size > 1 && currentIdx in imageList.indices) {
+                                    onSelectImage(imageList[(currentIdx - 1 + imageList.size) % imageList.size])
+                                }
+                                true
+                            }
+                            else -> false
+                        }
+                    } else false
+                }
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            val bmp = bitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = currentPreview.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 16.dp, bottom = 70.dp, start = 24.dp, end = 24.dp)
+                )
+            } else if (isLoadingBitmap) {
+                CircularProgressIndicator(color = AccentCyan, modifier = Modifier.align(Alignment.Center))
+            } else {
                 Text(
-                    text = currentPreview.name,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = if (isEnglish) "Could not load image or file is corrupted." else "Resim yüklenemedi veya dosya bozuk.",
+                    color = TextSecondary,
+                    modifier = Modifier.align(Alignment.Center)
                 )
-                val posText = if (currentIdx >= 0 && imageList.size > 1) {
-                    if (isEnglish) "${currentIdx + 1} / ${imageList.size}  •  Left/Right to browse"
-                    else "${currentIdx + 1} / ${imageList.size}  •  Sol/Sağ ile geçiş"
-                } else {
-                    LocalWifiFileServer.formatBytes(currentPreview.length())
-                }
-                Text(text = posText, color = TextSecondary, style = MaterialTheme.typography.labelSmall)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (imageList.size > 1 && currentIdx >= 0) {
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xCC060913))
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = currentPreview.name,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val posText = if (currentIdx >= 0 && imageList.size > 1) {
+                        if (isEnglish) "${currentIdx + 1} / ${imageList.size}  •  Left/Right to browse"
+                        else "${currentIdx + 1} / ${imageList.size}  •  Sol/Sağ ile geçiş"
+                    } else {
+                        LocalWifiFileServer.formatBytes(currentPreview.length())
+                    }
+                    Text(text = posText, color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (imageList.size > 1 && currentIdx >= 0) {
+                        FileActionButton(
+                            text = if (isEnglish) "◀ Prev" else "◀ Önceki",
+                            modifier = Modifier.wrapContentWidth(),
+                            onClick = { onSelectImage(imageList[(currentIdx - 1 + imageList.size) % imageList.size]) }
+                        )
+                        FileActionButton(
+                            text = if (isEnglish) "Next ▶" else "Sonraki ▶",
+                            modifier = Modifier.wrapContentWidth(),
+                            onClick = { onSelectImage(imageList[(currentIdx + 1) % imageList.size]) }
+                        )
+                    }
                     FileActionButton(
-                        text = if (isEnglish) "◀ Prev" else "◀ Önceki",
+                        text = if (isEnglish) "Open External" else "Harici Aç",
                         modifier = Modifier.wrapContentWidth(),
-                        onClick = { onSelectImage(imageList[(currentIdx - 1 + imageList.size) % imageList.size]) }
+                        onClick = { onOpenExternal(currentPreview) }
                     )
                     FileActionButton(
-                        text = if (isEnglish) "Next ▶" else "Sonraki ▶",
+                        text = if (isEnglish) "Close" else "Kapat",
+                        highlight = true,
                         modifier = Modifier.wrapContentWidth(),
-                        onClick = { onSelectImage(imageList[(currentIdx + 1) % imageList.size]) }
+                        onClick = onClose
                     )
                 }
-                FileActionButton(
-                    text = if (isEnglish) "Open External" else "Harici Aç",
-                    modifier = Modifier.wrapContentWidth(),
-                    onClick = { onOpenExternal(currentPreview) }
-                )
-                FileActionButton(
-                    text = if (isEnglish) "Close" else "Kapat",
-                    highlight = true,
-                    modifier = Modifier.wrapContentWidth(),
-                    onClick = onClose
-                )
             }
         }
     }
 }
+
+private fun isConfirmKeyCode(keyCode: Int): Boolean =
+    keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+        keyCode == KeyEvent.KEYCODE_ENTER ||
+        keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+        keyCode == KeyEvent.KEYCODE_BUTTON_A ||
+        keyCode == KeyEvent.KEYCODE_BUTTON_SELECT ||
+        keyCode == KeyEvent.KEYCODE_SPACE
 
 @Composable
 private fun FileContextMenuDialog(
@@ -3015,6 +3104,7 @@ private fun FileContextMenuDialog(
     onDismiss: () -> Unit
 ) {
     val firstFocus = remember { FocusRequester() }
+    var hasSeenFreshConfirmDown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(80)
         runCatching { firstFocus.requestFocus() }
@@ -3025,7 +3115,31 @@ private fun FileContextMenuDialog(
             shape = RoundedCornerShape(16.dp),
             color = Color(0xF5080B11),
             border = BorderStroke(1.dp, AccentCyan),
-            modifier = Modifier.widthIn(min = 290.dp, max = 360.dp)
+            modifier = Modifier
+                .widthIn(min = 290.dp, max = 360.dp)
+                .onPreviewKeyEvent { ev ->
+                    val native = ev.nativeKeyEvent
+                    if (!isConfirmKeyCode(native.keyCode)) return@onPreviewKeyEvent false
+                    when (native.action) {
+                        KeyEvent.ACTION_DOWN -> {
+                            if (native.repeatCount == 0) {
+                                hasSeenFreshConfirmDown = true
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                        KeyEvent.ACTION_UP -> {
+                            if (!hasSeenFreshConfirmDown) {
+                                true
+                            } else {
+                                hasSeenFreshConfirmDown = false
+                                false
+                            }
+                        }
+                        else -> false
+                    }
+                }
         ) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(menuFile.name, color = AccentCyan, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -3064,6 +3178,7 @@ private fun FileConfirmDialog(
     onDismiss: () -> Unit
 ) {
     val cancelFocus = remember { FocusRequester() }
+    var hasSeenFreshConfirmDown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(80)
         runCatching { cancelFocus.requestFocus() }
@@ -3074,7 +3189,31 @@ private fun FileConfirmDialog(
             shape = RoundedCornerShape(16.dp),
             color = Color(0xF5080B11),
             border = BorderStroke(1.5.dp, Color(0xFFFF5252)),
-            modifier = Modifier.widthIn(min = 300.dp, max = 420.dp)
+            modifier = Modifier
+                .widthIn(min = 300.dp, max = 420.dp)
+                .onPreviewKeyEvent { ev ->
+                    val native = ev.nativeKeyEvent
+                    if (!isConfirmKeyCode(native.keyCode)) return@onPreviewKeyEvent false
+                    when (native.action) {
+                        KeyEvent.ACTION_DOWN -> {
+                            if (native.repeatCount == 0) {
+                                hasSeenFreshConfirmDown = true
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                        KeyEvent.ACTION_UP -> {
+                            if (!hasSeenFreshConfirmDown) {
+                                true
+                            } else {
+                                hasSeenFreshConfirmDown = false
+                                false
+                            }
+                        }
+                        else -> false
+                    }
+                }
         ) {
             Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(title, color = Color(0xFFFF8A80), fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleMedium)
@@ -3738,7 +3877,7 @@ private fun FileActionButton(
             highlight -> Color(0x2800E5FF)
             else -> SurfaceGlass
         },
-        border = BorderStroke(1.dp, if (isFocused || highlight) AccentCyan else Color(0x22FFFFFF))
+        border = BorderStroke(if (isFocused) 2.dp else 1.dp, if (isFocused) Color.White else if (highlight) AccentCyan else Color(0x22FFFFFF))
     ) {
         Box(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = verticalPadding),
