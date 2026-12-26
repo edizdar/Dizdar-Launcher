@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
@@ -16,21 +17,27 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import com.example.tvlauncher.MainActivity
+import java.lang.ref.WeakReference
+import java.util.Locale
 
 class LauncherAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingRetryRunnables = mutableListOf<Runnable>()
+    private var postConnectRunnable: Runnable? = null
     private var overlayView: View? = null
     private val removeOverlayRunnable = Runnable { hideShieldOverlay() }
 
     private var lastRedirectAttemptTime = 0L
     @Volatile
     private var isStockLauncherActive = false
+    @Volatile
+    private var isDestroyedOrUnbound = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        instance = this
+        isDestroyedOrUnbound = false
+        instanceRef = WeakReference(this)
         Log.d(TAG, "onServiceConnected() - Accessibility Service Connected successfully!")
         try {
             val info = this.serviceInfo ?: AccessibilityServiceInfo()
@@ -45,7 +52,9 @@ class LauncherAccessibilityService : AccessibilityService() {
 
             // After device boot or service reconnect, if stock launcher is already on screen,
             // no new TYPE_WINDOW_STATE_CHANGED event may arrive. Check once after a short delay.
-            mainHandler.postDelayed({
+            postConnectRunnable?.let { mainHandler.removeCallbacks(it) }
+            val checkRunnable = Runnable {
+                if (isDestroyedOrUnbound) return@Runnable
                 try {
                     val activePkg = rootInActiveWindow?.packageName?.toString()
                     Log.d(TAG, "Post-connect active window check: activePkg=$activePkg, isForeground=${MainActivity.isForeground}")
@@ -60,23 +69,38 @@ class LauncherAccessibilityService : AccessibilityService() {
                 } catch (e: Exception) {
                     Log.e(TAG, "Post-connect window check failed", e)
                 }
-            }, 1500L)
+            }
+            postConnectRunnable = checkRunnable
+            mainHandler.postDelayed(checkRunnable, 1500L)
         } catch (e: Exception) {
             Log.e(TAG, "Error in onServiceConnected", e)
         }
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        cleanupServiceState()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
-        cancelPendingRetries()
-        hideShieldOverlay()
-        if (instance === this) {
-            instance = null
-        }
+        cleanupServiceState()
         super.onDestroy()
     }
 
+    private fun cleanupServiceState() {
+        isDestroyedOrUnbound = true
+        isStockLauncherActive = false
+        postConnectRunnable = null
+        cancelPendingRetries()
+        hideShieldOverlay()
+        mainHandler.removeCallbacksAndMessages(null)
+        if (instanceRef?.get() === this) {
+            instanceRef = null
+        }
+    }
+
     private fun showShieldOverlay() {
-        if (overlayView != null) return
+        if (overlayView != null || isDestroyedOrUnbound) return
         try {
             val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return
             val view = View(this).apply {
@@ -96,8 +120,8 @@ class LauncherAccessibilityService : AccessibilityService() {
             wm.addView(view, params)
             overlayView = view
             mainHandler.removeCallbacks(removeOverlayRunnable)
-            // Safety timeout so overlay can never get stuck
-            mainHandler.postDelayed(removeOverlayRunnable, 5500L)
+            // Safety timeout so overlay can never get stuck (covers retries up to 4800ms)
+            mainHandler.postDelayed(removeOverlayRunnable, 5200L)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to show shield overlay", e)
         }
@@ -117,11 +141,18 @@ class LauncherAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_HOME) {
+            // Allow long-press / repeated HOME events to pass through without spamming launches
+            if (event.repeatCount > 0) {
+                return super.onKeyEvent(event)
+            }
             if (event.action == KeyEvent.ACTION_DOWN) {
                 Log.d(TAG, "Intercepted KEYCODE_HOME ACTION_DOWN")
                 // User explicitly pressed HOME, clear any settings cooldown
                 lastSettingsClickTime = 0L
-                if (!MainActivity.isForeground) {
+                if (MainActivity.isForeground) {
+                    // Notify foreground launcher to dismiss open drawers, dialogs, or screensaver
+                    MainActivity.dispatchHomeIntent()
+                } else {
                     launchLauncherWithPendingIntent()
                 }
             }
@@ -131,6 +162,7 @@ class LauncherAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (isDestroyedOrUnbound) return
         val eventType = event.eventType
         val packageName = event.packageName?.toString() ?: return
         val className = event.className?.toString() ?: ""
@@ -150,12 +182,21 @@ class LauncherAccessibilityService : AccessibilityService() {
         }
 
         // Ignore transient input methods / overlays so they don't cancel retries
-        val lowerPkg = packageName.lowercase()
+        val lowerPkg = packageName.lowercase(Locale.ROOT)
         if (lowerPkg.contains("inputmethod") || lowerPkg.contains("keyboard") || lowerPkg.contains("gboard")) {
             return
         }
 
-        val lowerClass = className.lowercase()
+        val lowerClass = className.lowercase(Locale.ROOT)
+
+        // Never keep shield overlay covering system dialogs, permission prompts, or volume UI
+        if (isSystemOverlayOrDialogClass(lowerClass)) {
+            Log.d(TAG, "Detected system/dialog sub-window ($className); clearing shield overlay")
+            isStockLauncherActive = false
+            cancelPendingRetries()
+            hideShieldOverlay()
+            return
+        }
 
         val isHome = isHomePackage(packageName)
         Log.d(TAG, "Checking package: $packageName - isHomePackage=$isHome, isForeground=${MainActivity.isForeground}")
@@ -168,8 +209,34 @@ class LauncherAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Bypass redirection for dialogs/settings/quick-settings/Google TV dashboard/volume/permission screens
-        if (lowerClass.contains("setting") ||
+        val currentTime = System.currentTimeMillis()
+
+        // Skip redirection if Settings was clicked recently (15 seconds cooldown)
+        if (currentTime - lastSettingsClickTime < 15000) {
+            Log.d(TAG, "Settings button clicked recently. Skipping redirection.")
+            isStockLauncherActive = false
+            cancelPendingRetries()
+            hideShieldOverlay()
+            return
+        }
+
+        isStockLauncherActive = true
+
+        // Short debounce (150ms) to avoid flooding on duplicate rapid events
+        if (currentTime - lastRedirectAttemptTime < 150) {
+            Log.d(TAG, "Short debounce active. Retries already scheduled.")
+            return
+        }
+
+        lastRedirectAttemptTime = currentTime
+        Log.d(TAG, "Redirecting from stock launcher ($packageName) to our launcher...")
+        showShieldOverlay()
+        launchLauncherWithPendingIntent()
+        scheduleVerificationRetries(packageName)
+    }
+
+    private fun isSystemOverlayOrDialogClass(lowerClass: String): Boolean {
+        return lowerClass.contains("setting") ||
             lowerClass.contains("setup") ||
             lowerClass.contains("dialog") ||
             lowerClass.contains("preference") ||
@@ -184,48 +251,22 @@ class LauncherAccessibilityService : AccessibilityService() {
             lowerClass.contains("systemui") ||
             lowerClass.contains("resolver") ||
             lowerClass.contains("permission")
-        ) {
-            Log.d(TAG, "Ignoring stock launcher sub-window: $className")
-            return
-        }
-
-        val currentTime = System.currentTimeMillis()
-
-        // Skip redirection if Settings was clicked recently (15 seconds cooldown)
-        if (currentTime - lastSettingsClickTime < 15000) {
-            Log.d(TAG, "Settings button clicked recently. Skipping redirection.")
-            return
-        }
-
-        isStockLauncherActive = true
-
-        // Short debounce (150ms) to avoid flooding on duplicate rapid events,
-        // without blocking legitimate follow-up events if our launcher isn't in foreground yet
-        if (currentTime - lastRedirectAttemptTime < 150) {
-            Log.d(TAG, "Short debounce active. Retries already scheduled.")
-            return
-        }
-
-        lastRedirectAttemptTime = currentTime
-        Log.d(TAG, "Redirecting from stock launcher ($packageName) to our launcher...")
-        showShieldOverlay()
-        launchLauncherWithPendingIntent()
-        scheduleVerificationRetries(packageName)
     }
 
     private fun scheduleVerificationRetries(sourcePackage: String) {
         cancelPendingRetries()
-        // Verification delays handle Android's stopAppSwitches() (5s HOME key window)
-        // and slow Google TV Launcher cold-starts if the immediate launch was blocked.
-        val retryDelaysMs = longArrayOf(250L, 700L, 1500L, 2800L, 5150L, 5600L)
+        // Verification delays handle Android's stopAppSwitches() window and slow OEM launcher cold-starts.
+        // All retries complete before the 5200ms overlay safety timeout.
+        val retryDelaysMs = longArrayOf(250L, 700L, 1500L, 2800L, 4800L)
         for (delay in retryDelaysMs) {
             val runnable = Runnable {
-                if (MainActivity.isForeground || !isStockLauncherActive) {
+                if (isDestroyedOrUnbound || MainActivity.isForeground || !isStockLauncherActive) {
                     return@Runnable
                 }
                 val now = System.currentTimeMillis()
                 if (now - lastSettingsClickTime < 15000) {
                     cancelPendingRetries()
+                    hideShieldOverlay()
                     return@Runnable
                 }
                 Log.d(TAG, "Retry (${delay}ms): stock launcher ($sourcePackage) still active, launching MainActivity...")
@@ -250,56 +291,14 @@ class LauncherAccessibilityService : AccessibilityService() {
     private fun isHomePackage(packageName: String): Boolean {
         if (packageName == this.packageName) return false
 
-        val lowerPkg = packageName.lowercase()
+        val lowerPkg = packageName.lowercase(Locale.ROOT)
         // Never treat system settings / setup / systemui packages as stock home launchers
         // (e.g., com.android.tv.settings declares FallbackHome for CATEGORY_HOME)
         if (lowerPkg.contains("settings") || lowerPkg.contains("systemui") || lowerPkg.contains("setup")) {
             return false
         }
 
-        if (lowerPkg.contains("launcher") || lowerPkg.contains("tvhome") || lowerPkg.contains("tv.home")) {
-            return true
-        }
-
-        val stockLaunchers = setOf(
-            // Google TV & Android TV (all versions)
-            "com.google.android.tvlauncher",
-            "com.google.android.apps.tv.launcherx",
-            "com.google.android.leanbacklauncher",
-            "com.google.android.tv.launcher",
-            "com.android.tv.launcher",
-            // AOSP & Generic Android Boxes
-            "com.android.launcher",
-            "com.android.launcher2",
-            "com.android.launcher3",
-            "com.droidlogic.launcher",
-            "com.droidlogic.otalauncher",
-            "com.amlogic.launcher",
-            "com.rockchip.launcher",
-            "com.softwinner.launcher",
-            "com.factory.tv.launcher",
-            // Fire TV
-            "com.amazon.tv.launcher",
-            "com.amazon.firehomestarter",
-            // Xiaomi / Mi TV / PatchWall
-            "com.xiaomi.mitv.tvhome",
-            "com.mitv.tvhome",
-            // Major TV OEMs (TCL, Hisense, Sony, Philips, Vestel, Skyworth, Coocaa)
-            "com.tcl.waterfall",
-            "com.tcl.tv",
-            "com.tcl.home",
-            "com.hisense.tv.launcher",
-            "com.hisense.home",
-            "com.sony.dtv.homelauncher",
-            "com.philips.tv.launcher",
-            "com.skyworth.tv.launcher",
-            "com.tianci.launcher",
-            "com.coocaa.tv.launcher",
-            "com.vestel.launcher",
-            "com.arcelik.launcher",
-            "com.beko.launcher"
-        )
-        if (stockLaunchers.contains(packageName)) {
+        if (STOCK_LAUNCHERS.contains(packageName)) {
             return true
         }
 
@@ -311,9 +310,15 @@ class LauncherAccessibilityService : AccessibilityService() {
                 }
                 val pm = packageManager
                 val resolveInfos = pm.queryIntentActivities(intent, 0)
-                cachedHomePackages = resolveInfos.mapNotNull { it.activityInfo?.packageName }.toSet()
+                // Only cache system HOME packages so user-installed third-party apps/launchers are never hijacked
+                cachedHomePackages = resolveInfos.mapNotNull { ri ->
+                    val ai = ri.activityInfo ?: return@mapNotNull null
+                    val appInfo = ai.applicationInfo
+                    val isSystem = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    if (isSystem && ai.packageName != this.packageName) ai.packageName else null
+                }.toSet()
                 lastCacheTime = currentTime
-                Log.d(TAG, "Updated cached home packages: $cachedHomePackages")
+                Log.d(TAG, "Updated cached system home packages: $cachedHomePackages")
             } catch (e: Exception) {
                 Log.e(TAG, "Error updating cached home packages", e)
                 cachedHomePackages = emptySet()
@@ -323,9 +328,11 @@ class LauncherAccessibilityService : AccessibilityService() {
     }
 
     private fun launchLauncherWithPendingIntent() {
+        if (isDestroyedOrUnbound) return
         val intent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_HOME)
+            putExtra(MainActivity.EXTRA_HOME_PRESS, true)
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -373,30 +380,73 @@ class LauncherAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "TvLauncherAccessibility"
 
+        private val STOCK_LAUNCHERS = setOf(
+            // Google TV & Android TV (all versions)
+            "com.google.android.tvlauncher",
+            "com.google.android.apps.tv.launcherx",
+            "com.google.android.leanbacklauncher",
+            "com.google.android.tv.launcher",
+            "com.android.tv.launcher",
+            // AOSP & Generic Android Boxes
+            "com.android.launcher",
+            "com.android.launcher2",
+            "com.android.launcher3",
+            "com.droidlogic.launcher",
+            "com.droidlogic.otalauncher",
+            "com.amlogic.launcher",
+            "com.rockchip.launcher",
+            "com.softwinner.launcher",
+            "com.factory.tv.launcher",
+            // Fire TV
+            "com.amazon.tv.launcher",
+            "com.amazon.firehomestarter",
+            // Xiaomi / Mi TV / PatchWall
+            "com.xiaomi.mitv.tvhome",
+            "com.mitv.tvhome",
+            // Major TV OEMs (TCL, Hisense, Sony, Philips, Vestel, Skyworth, Coocaa)
+            "com.tcl.waterfall",
+            "com.tcl.tv",
+            "com.tcl.home",
+            "com.hisense.tv.launcher",
+            "com.hisense.home",
+            "com.sony.dtv.homelauncher",
+            "com.philips.tv.launcher",
+            "com.skyworth.tv.launcher",
+            "com.tianci.launcher",
+            "com.coocaa.tv.launcher",
+            "com.vestel.launcher",
+            "com.arcelik.launcher",
+            "com.beko.launcher"
+        )
+
         @Volatile
-        private var instance: LauncherAccessibilityService? = null
+        private var instanceRef: WeakReference<LauncherAccessibilityService>? = null
 
         @Volatile
         var lastSettingsClickTime = 0L
 
         fun markSettingsClicked() {
             lastSettingsClickTime = System.currentTimeMillis()
-            instance?.let {
+            instanceRef?.get()?.let {
                 it.isStockLauncherActive = false
                 it.mainHandler.post {
-                    it.cancelPendingRetries()
-                    it.hideShieldOverlay()
+                    if (!it.isDestroyedOrUnbound) {
+                        it.cancelPendingRetries()
+                        it.hideShieldOverlay()
+                    }
                 }
             }
             Log.d(TAG, "Settings marked as clicked at $lastSettingsClickTime")
         }
 
         fun onLauncherResumed() {
-            instance?.let {
+            instanceRef?.get()?.let {
                 it.isStockLauncherActive = false
                 it.mainHandler.post {
-                    it.cancelPendingRetries()
-                    it.hideShieldOverlay()
+                    if (!it.isDestroyedOrUnbound) {
+                        it.cancelPendingRetries()
+                        it.hideShieldOverlay()
+                    }
                 }
             }
         }

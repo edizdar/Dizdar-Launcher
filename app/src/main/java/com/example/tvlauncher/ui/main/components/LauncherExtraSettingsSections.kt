@@ -1,11 +1,17 @@
 package com.example.tvlauncher.ui.main.components
 
 import android.widget.Toast
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -19,27 +25,156 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.tvlauncher.R
+import com.example.tvlauncher.data.AppFolder
+import com.example.tvlauncher.data.AppInfo
 import com.example.tvlauncher.data.GitHubApkApp
 import com.example.tvlauncher.data.PrivateDnsManager
 import com.example.tvlauncher.data.ReleaseInfo
 import com.example.tvlauncher.data.ScreensaverMediaLoader
 import com.example.tvlauncher.data.UpdateChecker
-import com.example.tvlauncher.files.LocalWifiFileServer
 import com.example.tvlauncher.theme.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.Locale
+
+private fun formatApkSize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+        bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+        bytes >= kb -> String.format(Locale.US, "%.0f KB", bytes / kb)
+        else -> "$bytes B"
+    }
+}
 
 /**
- * Clean Android TV Settings-style top-level category menu (7 clear categories, no scrolling clutter).
+ * Compact system status strip shown inside the Settings drawer (Network, DoT DNS, USB, BT Remote Battery).
+ */
+@Composable
+fun SettingsStatusStrip(
+    isEnglish: Boolean,
+    networkLabel: String,
+    networkColor: Color,
+    isPrivateDnsActive: Boolean,
+    hasUsbStorage: Boolean,
+    remoteDeviceName: String?,
+    remoteBatteryPercent: Int?,
+    modifier: Modifier = Modifier
+) {
+    val summaryDesc = buildString {
+        append(if (isEnglish) "Status: Network $networkLabel" else "Durum: Ağ $networkLabel")
+        if (isPrivateDnsActive) append(", Private DNS DoT")
+        if (hasUsbStorage) append(", USB")
+        if (remoteBatteryPercent != null) {
+            val dev = remoteDeviceName?.takeIf { it.isNotBlank() } ?: if (isEnglish) "Remote" else "Kumanda"
+            append(", $dev $remoteBatteryPercent%")
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xCC0D1322),
+        border = BorderStroke(1.dp, Color(0x24FFFFFF)),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = summaryDesc }
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                SettingsStatusChip(label = networkLabel, accentColor = networkColor)
+                if (isPrivateDnsActive) {
+                    SettingsStatusChip(label = "DoT DNS", accentColor = SuccessGreen)
+                }
+                if (hasUsbStorage) {
+                    SettingsStatusChip(label = "USB", accentColor = AccentCyan)
+                }
+            }
+            if (remoteBatteryPercent != null) {
+                val devName = remoteDeviceName?.takeIf { it.isNotBlank() }
+                    ?: if (isEnglish) "BT Remote" else "BT Kumanda"
+                val batColor = when {
+                    remoteBatteryPercent <= 20 -> DangerRedBright
+                    remoteBatteryPercent <= 40 -> WarningAmber
+                    else -> SuccessGreen
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "🎮 $devName",
+                        color = TextSecondary,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    Text(
+                        text = if (isEnglish) "Battery: $remoteBatteryPercent%" else "Pil: %$remoteBatteryPercent",
+                        color = batColor,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsStatusChip(
+    label: String,
+    accentColor: Color
+) {
+    Row(
+        modifier = Modifier
+            .background(Color(0x99060913), RoundedCornerShape(6.dp))
+            .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .background(accentColor, CircleShape)
+        )
+        Text(
+            text = label,
+            color = TextPrimary,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp
+        )
+    }
+}
+
+/**
+ * Clean Android TV Settings-style top-level category menu.
  */
 fun LazyListScope.settingsMainCategoryMenu(
     isEnglish: Boolean,
@@ -49,6 +184,7 @@ fun LazyListScope.settingsMainCategoryMenu(
     dnsSummary: String,
     appVersion: String,
     hasUpdateAvailable: Boolean,
+    customFoldersCount: Int = 0,
     firstFocusRequester: FocusRequester,
     onSelectCategory: (String) -> Unit
 ) {
@@ -57,20 +193,67 @@ fun LazyListScope.settingsMainCategoryMenu(
     } else {
         if (isEnglish) "${screensaverTimeoutMin}m" else "$screensaverTimeoutMin dk"
     }
+    val foldersSub = if (customFoldersCount == 0) {
+        if (isEnglish) "No folders yet" else "Henüz klasör yok"
+    } else {
+        if (isEnglish) "$customFoldersCount folders" else "$customFoldersCount klasör"
+    }
 
     val categories = listOf(
-        Triple("appearance", if (isEnglish) "🎨 Appearance & Theme" else "🎨 Görünüm & Tema", if (isEnglish) "$gridColumns cols • $presetTheme" else "$gridColumns sütun • $presetTheme"),
-        Triple("apps", if (isEnglish) "📱 Apps & Dizdar Store" else "📱 Uygulamalar & Mağaza", if (isEnglish) "Hide apps, GitHub APK store, Media Viewer" else "Gizle, GitHub APK mağazası, Media Viewer"),
-        Triple("screensaver", if (isEnglish) "🌙 Screensaver" else "🌙 Ekran Koruyucu", ssSub),
-        Triple("private_dns", if (isEnglish) "🛡 Private DNS (DoT)" else "🛡 Özel DNS (DoT)", dnsSummary),
-        Triple("language", if (isEnglish) "🌐 Language / Dil" else "🌐 Dil / Language", if (isEnglish) "English (EN)" else "Türkçe (TR)"),
-        Triple("system", if (isEnglish) "⚙ System & Default" else "⚙ Sistem & Varsayılan", if (isEnglish) "Default launcher, RAM, Restart" else "Varsayılan yap, RAM temizle, Yeniden başlat"),
-        Triple("about", if (isEnglish) "ℹ Updates & About" else "ℹ Güncelleme & Hakkında", if (hasUpdateAvailable) (if (isEnglish) "⬆ Update available • v$appVersion" else "⬆ Yeni sürüm var • v$appVersion") else "v$appVersion • Erol Dizdar")
+        Triple(
+            "appearance",
+            if (isEnglish) "🎨 Appearance & Theme" else "🎨 Görünüm & Tema",
+            if (isEnglish) "$gridColumns cols • $presetTheme" else "$gridColumns sütun • $presetTheme"
+        ),
+        Triple(
+            "apps",
+            if (isEnglish) "📱 Apps & Dizdar Store" else "📱 Uygulamalar & Mağaza",
+            if (isEnglish) "Hide apps, GitHub APK store, Media Viewer" else "Gizle, GitHub APK mağazası, Media Viewer"
+        ),
+        Triple(
+            "folders",
+            if (isEnglish) "📁 Custom Folders" else "📁 Özel Klasörler",
+            foldersSub
+        ),
+        Triple(
+            "screensaver",
+            if (isEnglish) "🌙 Screensaver" else "🌙 Ekran Koruyucu",
+            ssSub
+        ),
+        Triple(
+            "private_dns",
+            if (isEnglish) "🛡 Private DNS (DoT)" else "🛡 Özel DNS (DoT)",
+            dnsSummary
+        ),
+        Triple(
+            "language",
+            if (isEnglish) "🌐 Language / Dil" else "🌐 Dil / Language",
+            if (isEnglish) "English (EN)" else "Türkçe (TR)"
+        ),
+        Triple(
+            "system",
+            if (isEnglish) "⚙ System & Default" else "⚙ Sistem & Varsayılan",
+            if (isEnglish) "Default launcher, Backup, RAM, Restart" else "Varsayılan yap, Yedekle, RAM, Yeniden başlat"
+        ),
+        Triple(
+            "about",
+            if (isEnglish) "ℹ Updates & About" else "ℹ Güncelleme & Hakkında",
+            if (hasUpdateAvailable) {
+                if (isEnglish) "⬆ Update available • v$appVersion" else "⬆ Yeni sürüm var • v$appVersion"
+            } else {
+                "v$appVersion • Erol Dizdar"
+            }
+        )
     )
 
     items(categories.size, key = { "cat_${categories[it].first}" }) { idx ->
         val (id, title, subtitle) = categories[idx]
         var isFocused by remember { mutableStateOf(false) }
+        val scale by animateFloatAsState(
+            targetValue = if (isFocused) 1.02f else 1.0f,
+            animationSpec = tween(120),
+            label = "cat_scale"
+        )
         val isHighlighted = id == "about" && hasUpdateAvailable
         val mod = if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier
 
@@ -78,16 +261,24 @@ fun LazyListScope.settingsMainCategoryMenu(
             onClick = { onSelectCategory(id) },
             modifier = mod
                 .fillMaxWidth()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
                 .onFocusChanged { isFocused = it.isFocused },
             shape = RoundedCornerShape(10.dp),
             color = when {
                 isFocused -> CardBgFocused
                 isHighlighted -> Color(0x2400E5FF)
-                else -> SearchBarBg
+                else -> SurfaceGlass
             },
             border = BorderStroke(
-                width = if (isFocused || isHighlighted) 1.5.dp else 1.dp,
-                color = if (isFocused || isHighlighted) AccentCyan else Color(0x16FFFFFF)
+                width = if (isFocused) 2.5.dp else if (isHighlighted) 1.5.dp else 1.dp,
+                color = when {
+                    isFocused -> FocusRingWhite
+                    isHighlighted -> AccentCyan
+                    else -> Color(0x22FFFFFF)
+                }
             )
         ) {
             Row(
@@ -108,7 +299,7 @@ fun LazyListScope.settingsMainCategoryMenu(
                     )
                     Text(
                         text = subtitle,
-                        color = if (isHighlighted) AccentCyan else TextSecondary,
+                        color = if (isFocused || isHighlighted) AccentCyan else TextSecondary,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -116,7 +307,7 @@ fun LazyListScope.settingsMainCategoryMenu(
                 }
                 Text(
                     text = "›",
-                    color = if (isFocused) AccentCyan else TextSecondary,
+                    color = if (isFocused) FocusRingWhite else TextSecondary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -180,11 +371,12 @@ fun LazyListScope.appsManagementSection(
                 text = when {
                     isBrowserRemoved && isEnglish -> "Restore Built-in Browser"
                     isBrowserRemoved -> "Dahili Browser'ı Geri Yükle"
-                    isEnglish -> "Remove Built-in Browser"
+                    isEnglish -> "Remove Built-in Browser (Clear Data)"
                     else -> "Dahili Browser'ı Kaldır (Verileri Sil)"
                 },
                 onClick = onToggleBrowserRemoved,
-                highlight = isBrowserRemoved
+                highlight = isBrowserRemoved,
+                isDanger = !isBrowserRemoved
             )
             LightweightSettingsButton(
                 text = when {
@@ -194,7 +386,8 @@ fun LazyListScope.appsManagementSection(
                     else -> "Dahili Dosya Yöneticisini Kaldır"
                 },
                 onClick = onToggleFileManagerRemoved,
-                highlight = isFileManagerRemoved
+                highlight = isFileManagerRemoved,
+                isDanger = !isFileManagerRemoved
             )
         }
     }
@@ -229,36 +422,57 @@ fun LazyListScope.screensaverSubMenuSection(
                 timeouts.forEachIndexed { idx, (mins, label) ->
                     val isSelected = screensaverTimeoutMin == mins
                     var isFocused by remember { mutableStateOf(false) }
+                    val scale by animateFloatAsState(
+                        targetValue = if (isFocused) 1.05f else 1.0f,
+                        animationSpec = tween(120),
+                        label = "ss_chip_scale"
+                    )
                     val mod = if (idx == 0) Modifier.focusRequester(focusRequester) else Modifier
                     Surface(
                         onClick = { onScreensaverTimeoutSelected(mins) },
                         modifier = mod
                             .weight(1f)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }
                             .onFocusChanged { isFocused = it.isFocused },
                         shape = RoundedCornerShape(6.dp),
                         color = when {
-                            isSelected -> AccentCyan
-                            isFocused -> CardBgFocused
-                            else -> SearchBarBg
+                            isFocused -> AccentCyan
+                            isSelected -> Color(0x3300E5FF)
+                            else -> SurfaceGlass
                         },
-                        border = BorderStroke(1.dp, if (isFocused || isSelected) AccentCyan else Color(0x11FFFFFF))
+                        border = BorderStroke(
+                            width = if (isFocused) 2.5.dp else if (isSelected) 1.5.dp else 1.dp,
+                            color = when {
+                                isFocused -> FocusRingWhite
+                                isSelected -> AccentCyan
+                                else -> Color(0x22FFFFFF)
+                            }
+                        )
                     ) {
                         Box(
-                            modifier = Modifier.padding(vertical = 7.dp),
+                            modifier = Modifier.padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = label,
-                                color = if (isSelected) BgStart else TextPrimary,
+                                color = if (isFocused) BgStart else if (isSelected) AccentCyan else TextPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp
+                                fontSize = 12.sp,
+                                maxLines = 1
                             )
                         }
                     }
                 }
             }
 
-            val folderLabel = ScreensaverMediaLoader.formatFolderLabel(screensaverFolder)
+            val folderLabel = if (screensaverFolder.isNullOrBlank()) {
+                if (isEnglish) "Not Selected (OLED Clock)" else "Seçilmedi (Siyah OLED Saat)"
+            } else {
+                ScreensaverMediaLoader.formatFolderLabel(screensaverFolder)
+            }
             LightweightSettingsButton(
                 text = if (isEnglish) "📁 Photo Folder: $folderLabel" else "📁 Fotoğraf Dizini: $folderLabel",
                 onClick = onOpenFolderSettings
@@ -334,8 +548,8 @@ fun LazyListScope.aboutAndUpdatesSection(
 
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = SearchBarBg,
-                border = BorderStroke(1.dp, Color(0x1EFFFFFF)),
+                color = SurfaceGlass,
+                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -394,12 +608,21 @@ fun LazyListScope.privateDnsSettingsSection(
             PrivateDnsManager.applyHostname(context, host).fold(
                 onSuccess = {
                     refresh()
-                    Toast.makeText(context, if (isEnglish) "Private DNS active: $host" else "Özel DNS aktif: $host", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        if (isEnglish) "Private DNS active: $host" else "Özel DNS aktif: $host",
+                        Toast.LENGTH_SHORT
+                    ).show()
                     scope.launch { delay(700); refresh() }
                 },
-                onFailure = {
+                onFailure = { err ->
                     refresh()
-                    Toast.makeText(context, if (isEnglish) "ADB permission required (WRITE_SECURE_SETTINGS)." else "ADB izni gerekli (WRITE_SECURE_SETTINGS).", Toast.LENGTH_LONG).show()
+                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: if (isEnglish) {
+                        "Invalid hostname or ADB permission required (WRITE_SECURE_SETTINGS)."
+                    } else {
+                        "Geçersiz sunucu adı veya ADB izni gerekli (WRITE_SECURE_SETTINGS)."
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                 }
             )
         }
@@ -410,15 +633,22 @@ fun LazyListScope.privateDnsSettingsSection(
                     refresh()
                     Toast.makeText(
                         context,
-                        if (mode == PrivateDnsManager.MODE_OFF) (if (isEnglish) "Private DNS off" else "Özel DNS kapatıldı")
-                        else (if (isEnglish) "Private DNS Automatic" else "Özel DNS Otomatik"),
+                        if (mode == PrivateDnsManager.MODE_OFF) {
+                            if (isEnglish) "Private DNS off" else "Özel DNS kapatıldı"
+                        } else {
+                            if (isEnglish) "Private DNS Automatic" else "Özel DNS Otomatik"
+                        },
                         Toast.LENGTH_SHORT
                     ).show()
                     scope.launch { delay(700); refresh() }
                 },
                 onFailure = {
                     refresh()
-                    Toast.makeText(context, "İzin gerekli (WRITE_SECURE_SETTINGS).", Toast.LENGTH_LONG).show()
+                    Toast.makeText(
+                        context,
+                        if (isEnglish) "Permission required (WRITE_SECURE_SETTINGS)." else "İzin gerekli (WRITE_SECURE_SETTINGS).",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             )
         }
@@ -426,7 +656,7 @@ fun LazyListScope.privateDnsSettingsSection(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = SearchBarBg,
+                color = SurfaceGlass,
                 border = BorderStroke(1.dp, if (dnsState.mode == PrivateDnsManager.MODE_HOSTNAME) AccentCyan else Color(0x22FFFFFF)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -443,7 +673,11 @@ fun LazyListScope.privateDnsSettingsSection(
                     } else {
                         if (isEnglish) "Standard ISP DNS" else "Standart ISS DNS"
                     }
-                    Text(text = verifiedText, color = if (dnsState.networkActive) Color(0xFF10B981) else TextSecondary, fontSize = 11.sp)
+                    Text(
+                        text = verifiedText,
+                        color = if (dnsState.networkActive) SuccessGreen else TextSecondary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
                 }
             }
 
@@ -451,13 +685,13 @@ fun LazyListScope.privateDnsSettingsSection(
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = Color(0x28FFAB40),
-                    border = BorderStroke(1.dp, Color(0xFFFFAB40)),
+                    border = BorderStroke(1.dp, WarningAmber),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = "⚠ ADB: adb shell pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS",
-                        color = Color(0xFFFFAB40),
-                        fontSize = 10.sp,
+                        color = WarningAmber,
+                        style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(8.dp)
                     )
                 }
@@ -503,7 +737,7 @@ fun LazyListScope.privateDnsSettingsSection(
                     dnsState.specifier.equals(preset.hostname, ignoreCase = true)
                 val ms = latencies[preset.hostname]
                 val msSuffix = if (latencies.containsKey(preset.hostname)) {
-                    if (ms != null) " (${ms}ms)" else " (Yok)"
+                    if (ms != null) " (${ms}ms)" else if (isEnglish) " (N/A)" else " (Yok)"
                 } else ""
                 val prefix = if (isActive) "✓ " else ""
                 LightweightSettingsButton(
@@ -536,25 +770,37 @@ fun LazyListScope.privateDnsSettingsSection(
 }
 
 fun LazyListScope.screensaverFolderSection(
+    isEnglish: Boolean,
     currentFolder: String?,
     browsingPath: String?,
     hasStorageAccess: Boolean,
+    storageRoots: List<Pair<String, String>>,
+    quickPresets: List<Pair<String, String>>,
+    subDirs: List<File>,
+    imageCount: Int,
+    isLoadingDirs: Boolean,
     focusRequester: FocusRequester,
     onNavigateToPath: (String?) -> Unit,
     onRequestStoragePermission: () -> Unit,
     onOpenSystemFolderPicker: () -> Unit,
     onSelectPresetFolder: (String?) -> Unit
 ) {
+    val selectedFolderDisplay = if (currentFolder.isNullOrBlank()) {
+        if (isEnglish) "Not Selected (OLED Clock)" else "Seçilmedi (Siyah OLED Saat)"
+    } else {
+        ScreensaverMediaLoader.formatFolderLabel(currentFolder)
+    }
+
     item(key = "folder_header") {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "EKRAN KORUYUCU FOTOĞRAF DİZİNİ",
+                text = if (isEnglish) "SCREENSAVER PHOTO FOLDER" else "EKRAN KORUYUCU FOTOĞRAF DİZİNİ",
                 color = TextSecondary,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.labelSmall
             )
             Text(
-                text = "Seçili: ${ScreensaverMediaLoader.formatFolderLabel(currentFolder)}",
+                text = if (isEnglish) "Selected: $selectedFolderDisplay" else "Seçili: $selectedFolderDisplay",
                 color = AccentCyan,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 2,
@@ -562,13 +808,13 @@ fun LazyListScope.screensaverFolderSection(
             )
             if (!hasStorageAccess) {
                 LightweightSettingsButton(
-                    text = "⚠ Depolama İznini Aç (Fotoğraflar İçin)",
+                    text = if (isEnglish) "⚠ Grant Storage Access (For Photos)" else "⚠ Depolama İznini Aç (Fotoğraflar İçin)",
                     onClick = onRequestStoragePermission,
                     highlight = true
                 )
             }
             LightweightSettingsButton(
-                text = "Siyah OLED Saat (Dizin Kullanma)",
+                text = if (isEnglish) "Black OLED Clock (No Folder)" else "Siyah OLED Saat (Dizin Kullanma)",
                 onClick = { onSelectPresetFolder(null) },
                 modifier = if (browsingPath == null) Modifier.focusRequester(focusRequester) else Modifier,
                 highlight = currentFolder.isNullOrBlank()
@@ -576,28 +822,39 @@ fun LazyListScope.screensaverFolderSection(
         }
     }
 
-    if (browsingPath != null) {
-        val imageCount = ScreensaverMediaLoader.countImagesInDir(browsingPath)
-        val subDirs = ScreensaverMediaLoader.listSubDirectories(browsingPath)
+    if (isLoadingDirs) {
+        item(key = "folder_loading") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = AccentCyan, modifier = Modifier.size(28.dp))
+            }
+        }
+        return
+    }
 
+    if (browsingPath != null) {
         item(key = "browser_controls") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "KONUM: $browsingPath",
+                    text = if (isEnglish) "PATH: $browsingPath" else "KONUM: $browsingPath",
                     color = TextSecondary,
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 LightweightSettingsButton(
-                    text = "✓ Bu Dizini Seç ($imageCount fotoğraf)",
+                    text = if (isEnglish) "✓ Select This Folder ($imageCount photos)" else "✓ Bu Dizini Seç ($imageCount fotoğraf)",
                     onClick = { onSelectPresetFolder(browsingPath) },
                     modifier = Modifier.focusRequester(focusRequester),
                     highlight = true
                 )
-                val parent = java.io.File(browsingPath).parentFile
+                val parent = File(browsingPath).parentFile
                 LightweightSettingsButton(
-                    text = "↑ Üst Dizine Çık",
+                    text = if (isEnglish) "↑ Up to Parent Folder" else "↑ Üst Dizine Çık",
                     onClick = {
                         if (parent != null && parent.absolutePath != "/storage" && parent.absolutePath != "/") {
                             onNavigateToPath(parent.absolutePath)
@@ -619,16 +876,15 @@ fun LazyListScope.screensaverFolderSection(
     } else {
         item(key = "storage_roots_label") {
             Text(
-                text = "DİZİN GEZGİNİ (DAHİLİ & USB)",
+                text = if (isEnglish) "FOLDER BROWSER (INTERNAL & USB)" else "DİZİN GEZGİNİ (DAHİLİ & USB)",
                 color = TextSecondary,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.labelSmall
             )
         }
 
-        val roots = ScreensaverMediaLoader.getStorageRoots()
-        items(roots.size, key = { "root_${roots[it].second}" }) { idx ->
-            val (label, path) = roots[idx]
+        items(storageRoots.size, key = { "root_${storageRoots[it].second}" }) { idx ->
+            val (label, path) = storageRoots[idx]
             LightweightSettingsButton(
                 text = "💾 $label",
                 onClick = { onNavigateToPath(path) }
@@ -637,16 +893,15 @@ fun LazyListScope.screensaverFolderSection(
 
         item(key = "preset_folders_label") {
             Text(
-                text = "HIZLI DİZİNLER",
+                text = if (isEnglish) "QUICK FOLDERS" else "HIZLI DİZİNLER",
                 color = TextSecondary,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.labelSmall
             )
         }
 
-        val presets = ScreensaverMediaLoader.getQuickFolderPresets()
-        items(presets.size, key = { "preset_${presets[it].second}" }) { idx ->
-            val (label, path) = presets[idx]
+        items(quickPresets.size, key = { "preset_${quickPresets[it].second}" }) { idx ->
+            val (label, path) = quickPresets[idx]
             val isSelected = currentFolder == path
             LightweightSettingsButton(
                 text = if (isSelected) "✓ $label" else "📁 $label",
@@ -657,7 +912,7 @@ fun LazyListScope.screensaverFolderSection(
 
         item(key = "saf_picker") {
             LightweightSettingsButton(
-                text = "Sistem Dosya Seçicisi (Varsa)",
+                text = if (isEnglish) "System Folder Picker (If Available)" else "Sistem Dosya Seçicisi (Varsa)",
                 onClick = onOpenSystemFolderPicker
             )
         }
@@ -683,7 +938,11 @@ fun LazyListScope.githubApkAppsSection(
                 style = MaterialTheme.typography.labelSmall
             )
             Text(
-                text = if (isEnglish) "Automatically lists all public APK releases from github.com/edizdar." else "github.com/edizdar üzerindeki APK yayınlı tüm uygulamalar otomatik listelenir.",
+                text = if (isEnglish) {
+                    "Automatically lists all public APK releases from github.com/edizdar."
+                } else {
+                    "github.com/edizdar üzerindeki APK yayınlı tüm uygulamalar otomatik listelenir."
+                },
                 color = TextSecondary,
                 style = MaterialTheme.typography.labelSmall
             )
@@ -712,10 +971,10 @@ fun LazyListScope.githubApkAppsSection(
     items(apps.size, key = { "gh_app_${apps[it].repoName}" }) { idx ->
         val app = apps[idx]
         val isDownloading = downloadingRepo == app.repoName
-        val sizeText = if (app.sizeBytes > 0L) " • ${LocalWifiFileServer.formatBytes(app.sizeBytes)}" else ""
+        val sizeText = if (app.sizeBytes > 0L) " • ${formatApkSize(app.sizeBytes)}" else ""
         Surface(
             shape = RoundedCornerShape(10.dp),
-            color = SearchBarBg,
+            color = SurfaceGlass,
             border = BorderStroke(1.dp, Color(0x22FFFFFF)),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -768,35 +1027,349 @@ fun LazyListScope.githubApkAppsSection(
     }
 }
 
+fun LazyListScope.customFoldersSection(
+    isEnglish: Boolean,
+    folders: List<AppFolder>,
+    focusRequester: FocusRequester,
+    onCreateFolder: (String) -> Unit,
+    onRenameFolder: (AppFolder, String) -> Unit,
+    onManageFolderApps: (AppFolder) -> Unit,
+    onDeleteFolder: (AppFolder) -> Unit
+) {
+    item(key = "folders_create") {
+        var newFolderName by remember { mutableStateOf("") }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = if (isEnglish) "CREATE NEW FOLDER" else "YENİ KLASÖR OLUŞTUR",
+                color = TextSecondary,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelSmall
+            )
+            OutlinedTextField(
+                value = newFolderName,
+                onValueChange = { newFolderName = it },
+                placeholder = {
+                    Text(
+                        text = if (isEnglish) "e.g. Streaming, Games..." else "ör. Spor, Filmler, Oyunlar...",
+                        color = TextSecondary
+                    )
+                },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedBorderColor = AccentCyan,
+                    unfocusedBorderColor = Color(0x33FFFFFF)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            LightweightSettingsButton(
+                text = if (isEnglish) "➕ Create Folder" else "➕ Klasör Oluştur",
+                modifier = Modifier.focusRequester(focusRequester),
+                highlight = true,
+                onClick = {
+                    val trimmed = newFolderName.trim()
+                    if (trimmed.isNotEmpty()) {
+                        onCreateFolder(trimmed)
+                        newFolderName = ""
+                    }
+                }
+            )
+        }
+    }
+
+    item(key = "folders_list_header") {
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = if (isEnglish) "EXISTING FOLDERS (${folders.size})" else "MEVCUT KLASÖRLER (${folders.size})",
+            color = TextSecondary,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelSmall
+        )
+    }
+
+    if (folders.isEmpty()) {
+        item(key = "folders_empty") {
+            Text(
+                text = if (isEnglish) {
+                    "No custom folders yet. Create one above to group apps on your home screen."
+                } else {
+                    "Henüz özel klasör yok. Ana ekranda uygulamaları gruplamak için yukarıdan klasör oluşturun."
+                },
+                color = TextSecondary,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(vertical = 6.dp)
+            )
+        }
+    } else {
+        items(folders.size, key = { "folder_item_${folders[it].id}" }) { idx ->
+            val folder = folders[idx]
+            var isRenaming by remember(folder.id) { mutableStateOf(false) }
+            var renameDraft by remember(folder.id, folder.name) { mutableStateOf(folder.name) }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = SurfaceGlass,
+                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "📁 ${folder.name}",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = if (isEnglish) "${folder.packageNames.size} apps" else "${folder.packageNames.size} uyg.",
+                            color = AccentCyan,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+
+                    if (isRenaming) {
+                        OutlinedTextField(
+                            value = renameDraft,
+                            onValueChange = { renameDraft = it },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                                focusedBorderColor = AccentCyan,
+                                unfocusedBorderColor = Color(0x33FFFFFF)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                LightweightSettingsButton(
+                                    text = if (isEnglish) "✓ Save" else "✓ Kaydet",
+                                    highlight = true,
+                                    onClick = {
+                                        val clean = renameDraft.trim()
+                                        if (clean.isNotEmpty()) {
+                                            onRenameFolder(folder, clean)
+                                        }
+                                        isRenaming = false
+                                    }
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                LightweightSettingsButton(
+                                    text = if (isEnglish) "Cancel" else "İptal",
+                                    onClick = {
+                                        renameDraft = folder.name
+                                        isRenaming = false
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        LightweightSettingsButton(
+                            text = if (isEnglish) "📱 Manage Apps" else "📱 Uygulamaları Yönet",
+                            highlight = true,
+                            onClick = { onManageFolderApps(folder) }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                LightweightSettingsButton(
+                                    text = if (isEnglish) "✏ Rename" else "✏ Yeniden Adlandır",
+                                    onClick = {
+                                        renameDraft = folder.name
+                                        isRenaming = true
+                                    }
+                                )
+                            }
+                            Box(modifier = Modifier.weight(0.85f)) {
+                                LightweightSettingsButton(
+                                    text = if (isEnglish) "🗑 Delete" else "🗑 Sil",
+                                    isDanger = true,
+                                    onClick = { onDeleteFolder(folder) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun LazyListScope.folderAppsManagementSection(
+    isEnglish: Boolean,
+    folder: AppFolder,
+    allApps: List<AppInfo>,
+    focusRequester: FocusRequester,
+    onToggleAppInFolder: (String) -> Unit
+) {
+    item(key = "folder_apps_header") {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "📁 ${folder.name}",
+                color = AccentCyan,
+                fontWeight = FontWeight.Black,
+                style = MaterialTheme.typography.titleSmall
+            )
+            Text(
+                text = if (isEnglish) {
+                    "Select apps to include in this folder (${folder.packageNames.size} selected)."
+                } else {
+                    "Bu klasörde görünecek uygulamaları seçin (${folder.packageNames.size} seçili)."
+                },
+                color = TextSecondary,
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+    }
+
+    items(allApps.size, key = { "fapp_${folder.id}_${allApps[it].packageName}" }) { idx ->
+        val app = allApps[idx]
+        val isMember = folder.packageNames.contains(app.packageName)
+        var isRowFocused by remember { mutableStateOf(false) }
+        val mod = if (idx == 0) Modifier.focusRequester(focusRequester) else Modifier
+        val toggleDesc = if (isMember) {
+            if (isEnglish) "Remove ${app.label} from ${folder.name}" else "${app.label} uygulamasını ${folder.name} klasöründen çıkar"
+        } else {
+            if (isEnglish) "Add ${app.label} to ${folder.name}" else "${app.label} uygulamasını ${folder.name} klasörüne ekle"
+        }
+
+        Surface(
+            onClick = { onToggleAppInFolder(app.packageName) },
+            modifier = mod
+                .fillMaxWidth()
+                .semantics { contentDescription = toggleDesc }
+                .onFocusChanged { isRowFocused = it.isFocused },
+            shape = RoundedCornerShape(8.dp),
+            color = when {
+                isRowFocused -> CardBgFocused
+                isMember -> Color(0x2200E5FF)
+                else -> SurfaceGlass
+            },
+            border = BorderStroke(
+                width = if (isRowFocused) 2.5.dp else 1.dp,
+                color = when {
+                    isRowFocused -> FocusRingWhite
+                    isMember -> AccentCyan.copy(alpha = 0.7f)
+                    else -> Color(0x1EFFFFFF)
+                }
+            )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    AndroidView(
+                        factory = { ctx -> android.widget.ImageView(ctx).apply { contentDescription = app.label } },
+                        update = { it.setImageDrawable(app.icon) },
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = app.label,
+                        color = TextPrimary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .background(
+                            color = if (isMember) AccentCyan else Color(0x1EFFFFFF),
+                            shape = RoundedCornerShape(5.dp)
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (isMember) FocusRingWhite else Color.White.copy(alpha = 0.25f),
+                            shape = RoundedCornerShape(5.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isMember) {
+                        Text(
+                            text = "✓",
+                            color = BgStart,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
-private fun LightweightSettingsButton(
+fun LightweightSettingsButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    highlight: Boolean = false
+    highlight: Boolean = false,
+    isDanger: Boolean = false
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.02f else 1.0f,
+        animationSpec = tween(120),
+        label = "settings_btn_scale"
+    )
     Surface(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .onFocusChanged { isFocused = it.isFocused },
         shape = RoundedCornerShape(8.dp),
         color = when {
+            isDanger && isFocused -> DangerRed
+            isDanger -> Color(0x28C62828)
             highlight && isFocused -> AccentCyan
-            highlight -> Color(0x2800E5FF)
+            highlight -> Color(0x2600E5FF)
             isFocused -> CardBgFocused
-            else -> SearchBarBg
+            else -> SurfaceGlass
         },
-        border = BorderStroke(1.dp, if (isFocused || highlight) AccentCyan else Color(0x11FFFFFF))
+        border = BorderStroke(
+            width = if (isFocused) 2.5.dp else if (highlight || isDanger) 1.dp else 1.dp,
+            color = when {
+                isFocused -> FocusRingWhite
+                isDanger -> DangerRedBright.copy(alpha = 0.65f)
+                highlight -> AccentCyan.copy(alpha = 0.75f)
+                else -> Color(0x22FFFFFF)
+            }
+        )
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             Text(
                 text = text,
-                color = if (highlight && isFocused) BgStart else TextPrimary,
+                color = when {
+                    highlight && isFocused && !isDanger -> BgStart
+                    isDanger && isFocused -> Color.White
+                    else -> TextPrimary
+                },
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,

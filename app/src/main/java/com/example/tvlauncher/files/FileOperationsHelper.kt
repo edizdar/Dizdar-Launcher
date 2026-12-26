@@ -7,6 +7,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipInputStream
 
 data class TrashEntry(
@@ -35,16 +37,21 @@ data class StorageAnalysisReport(
 
 object FileOperationsHelper {
 
-    private fun getTrashDir(): File {
-        val root = Environment.getExternalStorageDirectory() ?: File("/storage/emulated/0")
+    const val MAX_ZIP_ENTRIES = 5_000
+    const val MAX_ZIP_UNCOMPRESSED_BYTES = 2L * 1024L * 1024L * 1024L // 2 GB
+
+    private val trashSeq = AtomicLong(0L)
+
+    private fun getTrashDir(rootOverride: File? = null): File {
+        val root = rootOverride ?: Environment.getExternalStorageDirectory() ?: File("/storage/emulated/0")
         return File(root, ".DizdarTrash").apply { if (!exists()) mkdirs() }
     }
 
-    private fun getTrashMetaFile(): File = File(getTrashDir(), ".meta.json")
+    private fun getTrashMetaFile(rootOverride: File? = null): File = File(getTrashDir(rootOverride), ".meta.json")
 
     @Synchronized
-    private fun loadTrashMeta(): JSONObject {
-        val meta = getTrashMetaFile()
+    private fun loadTrashMeta(rootOverride: File? = null): JSONObject {
+        val meta = getTrashMetaFile(rootOverride)
         return try {
             if (meta.exists()) JSONObject(meta.readText()) else JSONObject()
         } catch (_: Exception) {
@@ -53,44 +60,61 @@ object FileOperationsHelper {
     }
 
     @Synchronized
-    private fun saveTrashMeta(json: JSONObject) {
+    private fun saveTrashMeta(json: JSONObject, rootOverride: File? = null) {
         try {
-            getTrashMetaFile().writeText(json.toString())
+            getTrashMetaFile(rootOverride).writeText(json.toString())
         } catch (_: Exception) {}
     }
 
-    @Synchronized
-    fun moveToTrash(file: File): Boolean {
+    fun isSymlink(file: File): Boolean {
         return try {
-            if (!file.exists()) return false
-            val trashDir = getTrashDir()
+            val parentCanon = file.parentFile?.canonicalFile ?: return false
+            val fileInCanonDir = File(parentCanon, file.name)
+            fileInCanonDir.canonicalFile != fileInCanonDir.absoluteFile
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun generateTrashUniqueName(originalName: String): String {
+        val clean = originalName.replace('/', '_').replace('\\', '_').ifBlank { "item" }
+        val id = "${System.currentTimeMillis()}_${trashSeq.incrementAndGet()}_${UUID.randomUUID().toString().take(8)}"
+        return "${id}_$clean"
+    }
+
+    @Synchronized
+    fun moveToTrash(file: File, trashRootOverride: File? = null): Boolean {
+        return try {
+            if (!file.exists() || isSymlink(file)) return false
+            val trashDir = getTrashDir(trashRootOverride)
             val fileCanon = file.canonicalPath
             val trashCanon = trashDir.canonicalPath
             if (fileCanon == trashCanon || fileCanon.startsWith(trashCanon + File.separator)) {
                 return false
             }
-            val uniqueName = "${System.currentTimeMillis()}_${file.name}"
+            val uniqueName = generateTrashUniqueName(file.name)
             val dest = File(trashDir, uniqueName)
             val moved = if (file.renameTo(dest)) {
                 true
             } else {
-                val copied = if (file.isDirectory) {
-                    file.copyRecursively(dest, overwrite = true)
-                } else {
-                    file.copyTo(dest, overwrite = true)
-                    dest.exists() && dest.length() == file.length()
-                }
+                val copied = copySkippingSymlinks(file, dest)
                 if (copied) {
-                    file.deleteRecursively()
+                    val deleted = file.deleteRecursively()
+                    if (!deleted) {
+                        dest.deleteRecursively()
+                        false
+                    } else {
+                        true
+                    }
                 } else {
                     dest.deleteRecursively()
                     false
                 }
             }
             if (moved) {
-                val meta = loadTrashMeta()
+                val meta = loadTrashMeta(trashRootOverride)
                 meta.put(uniqueName, file.absolutePath)
-                saveTrashMeta(meta)
+                saveTrashMeta(meta, trashRootOverride)
             }
             moved
         } catch (_: Exception) {
@@ -98,20 +122,55 @@ object FileOperationsHelper {
         }
     }
 
-    fun listTrash(): List<TrashEntry> {
-        val trashDir = getTrashDir()
-        val meta = loadTrashMeta()
+    fun copySkippingSymlinks(src: File, dest: File): Boolean {
+        return try {
+            if (!src.exists() || isSymlink(src)) return false
+            if (src.isDirectory) {
+                if (!dest.exists() && !dest.mkdirs()) return false
+                val children = src.listFiles() ?: return true
+                for (child in children) {
+                    if (isSymlink(child)) continue
+                    if (!copySkippingSymlinks(child, File(dest, child.name))) return false
+                }
+                true
+            } else {
+                dest.parentFile?.mkdirs()
+                FileInputStream(src).use { inp ->
+                    FileOutputStream(dest).use { out ->
+                        val buf = ByteArray(32 * 1024)
+                        var r: Int
+                        while (inp.read(buf).also { r = it } != -1) {
+                            out.write(buf, 0, r)
+                        }
+                        out.flush()
+                    }
+                }
+                dest.exists() && dest.length() == src.length()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun listTrash(trashRootOverride: File? = null): List<TrashEntry> {
+        val trashDir = getTrashDir(trashRootOverride)
+        val meta = loadTrashMeta(trashRootOverride)
         return (trashDir.listFiles() ?: emptyArray())
             .filter { it.name != ".meta.json" }
             .sortedByDescending { it.lastModified() }
             .map { f ->
                 val origPath = meta.optString(f.name, "")
-                val origName = if (origPath.isNotBlank()) File(origPath).name else f.name.substringAfter('_', f.name)
+                val origName = if (origPath.isNotBlank()) {
+                    File(origPath).name
+                } else {
+                    // Format: <ts>_<seq>_<uuid8>_<originalName>
+                    f.name.split('_', limit = 4).lastOrNull()?.ifBlank { f.name } ?: f.name
+                }
                 TrashEntry(trashFile = f, originalPath = origPath, originalName = origName)
             }
     }
 
-    private fun resolveNonCollidingTarget(desired: File): File {
+    fun resolveNonCollidingTarget(desired: File): File {
         if (!desired.exists()) return desired
         val parent = desired.parentFile ?: return desired
         val base = desired.nameWithoutExtension
@@ -124,37 +183,67 @@ object FileOperationsHelper {
         return File(parent, "${System.currentTimeMillis()}_${desired.name}")
     }
 
+    fun isPathInsideAllowedRoots(candidate: File, allowedRoots: List<File>, trashDir: File): Boolean {
+        val canon = runCatching { candidate.canonicalPath }.getOrNull() ?: return false
+        val trashCanon = runCatching { trashDir.canonicalPath }.getOrNull()
+        if (trashCanon != null && (canon == trashCanon || canon.startsWith(trashCanon + File.separator))) {
+            return false
+        }
+        return allowedRoots.any { root ->
+            val rootCanon = runCatching { root.canonicalPath }.getOrNull() ?: return@any false
+            canon == rootCanon || canon.startsWith(rootCanon + File.separator)
+        }
+    }
+
     @Synchronized
-    fun restoreFromTrash(entry: TrashEntry): Boolean {
+    fun restoreFromTrash(
+        entry: TrashEntry,
+        allowedRoots: List<File>? = null,
+        trashRootOverride: File? = null
+    ): Boolean {
         return try {
             if (!entry.trashFile.exists()) return false
-            val desired = if (entry.originalPath.isNotBlank()) {
-                File(entry.originalPath)
+            val trashDir = getTrashDir(trashRootOverride)
+            val defaultRoot = trashRootOverride ?: Environment.getExternalStorageDirectory() ?: File("/storage/emulated/0")
+            val roots = if (!allowedRoots.isNullOrEmpty()) allowedRoots else listOf(defaultRoot)
+            val fallbackDir = if (trashRootOverride != null) {
+                File(trashRootOverride, "Downloads")
             } else {
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), entry.originalName)
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) ?: defaultRoot
             }
-            desired.parentFile?.mkdirs()
-            val target = resolveNonCollidingTarget(desired)
+
+            val candidate = if (entry.originalPath.isNotBlank()) File(entry.originalPath) else null
+            val safeDesired = if (candidate != null && isPathInsideAllowedRoots(candidate, roots, trashDir)) {
+                candidate
+            } else {
+                val safeLeaf = entry.originalName.substringAfterLast('/').substringAfterLast('\\')
+                    .takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "restored_item"
+                File(fallbackDir, safeLeaf)
+            }
+
+            safeDesired.parentFile?.mkdirs()
+            val target = resolveNonCollidingTarget(safeDesired)
             val ok = if (entry.trashFile.renameTo(target)) {
                 true
             } else {
-                val copied = if (entry.trashFile.isDirectory) {
-                    entry.trashFile.copyRecursively(target, overwrite = false)
-                } else {
-                    entry.trashFile.copyTo(target, overwrite = false)
-                    target.exists() && target.length() == entry.trashFile.length()
-                }
+                val copied = copySkippingSymlinks(entry.trashFile, target)
                 if (copied) {
-                    entry.trashFile.deleteRecursively()
+                    val deleted = entry.trashFile.deleteRecursively()
+                    if (!deleted) {
+                        target.deleteRecursively()
+                        false
+                    } else {
+                        true
+                    }
                 } else {
                     target.deleteRecursively()
                     false
                 }
             }
             if (ok) {
-                val meta = loadTrashMeta()
+                val meta = loadTrashMeta(trashRootOverride)
                 meta.remove(entry.trashFile.name)
-                saveTrashMeta(meta)
+                saveTrashMeta(meta, trashRootOverride)
             }
             ok
         } catch (_: Exception) {
@@ -163,37 +252,68 @@ object FileOperationsHelper {
     }
 
     @Synchronized
-    fun deleteFromTrashPermanently(entry: TrashEntry): Boolean {
+    fun deleteFromTrashPermanently(entry: TrashEntry, trashRootOverride: File? = null): Boolean {
         val ok = runCatching { !entry.trashFile.exists() || entry.trashFile.deleteRecursively() }.getOrDefault(false)
         if (ok) {
-            val meta = loadTrashMeta()
+            val meta = loadTrashMeta(trashRootOverride)
             meta.remove(entry.trashFile.name)
-            saveTrashMeta(meta)
+            saveTrashMeta(meta, trashRootOverride)
         }
         return ok
     }
 
     @Synchronized
-    fun emptyTrash(): Int {
-        val items = listTrash()
+    fun emptyTrash(trashRootOverride: File? = null): Int {
+        val items = listTrash(trashRootOverride)
         var count = 0
         for (item in items) {
-            if (deleteFromTrashPermanently(item)) count++
+            if (deleteFromTrashPermanently(item, trashRootOverride)) count++
         }
         return count
     }
 
-    fun unzipFile(zipFile: File, destDir: File): Result<File> {
+    fun unzipFile(
+        zipFile: File,
+        destDir: File,
+        maxEntries: Int = MAX_ZIP_ENTRIES,
+        maxUncompressedBytes: Long = MAX_ZIP_UNCOMPRESSED_BYTES,
+        isActive: () -> Boolean = { true }
+    ): Result<File> {
+        val cleanBase = zipFile.nameWithoutExtension
+            .trim()
+            .trimStart('.')
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .takeIf { it.isNotBlank() && it != "." && it != ".." }
+            ?: "extracted_archive"
+        val outFolder = resolveNonCollidingTarget(File(destDir, cleanBase))
+        if (!outFolder.mkdirs() && !outFolder.exists()) {
+            return Result.failure(IllegalStateException("Could not create destination folder"))
+        }
+
         return try {
-            val outFolder = resolveNonCollidingTarget(File(destDir, zipFile.nameWithoutExtension)).apply { mkdirs() }
             val canonicalDest = outFolder.canonicalPath + File.separator
+            var entryCount = 0
+            var totalBytes = 0L
+
             ZipInputStream(FileInputStream(zipFile)).use { zis ->
                 var entry = zis.nextEntry
                 val buf = ByteArray(16 * 1024)
                 while (entry != null) {
-                    val outFile = File(outFolder, entry.name)
-                    if (!outFile.canonicalPath.startsWith(canonicalDest)) {
-                        throw SecurityException("Geçersiz ZIP yolu: ${entry.name}")
+                    if (!isActive()) {
+                        throw InterruptedException("Extraction cancelled")
+                    }
+                    entryCount++
+                    if (entryCount > maxEntries) {
+                        throw SecurityException("ZIP archive exceeds maximum entry limit ($maxEntries)")
+                    }
+                    val entryName = entry.name
+                    if (entryName.isBlank() || entryName.contains('\u0000')) {
+                        throw SecurityException("Invalid empty ZIP entry name")
+                    }
+                    val outFile = File(outFolder, entryName)
+                    val outCanon = outFile.canonicalPath
+                    if (outCanon != outFolder.canonicalPath && !outCanon.startsWith(canonicalDest)) {
+                        throw SecurityException("Zip Slip blocked: $entryName")
                     }
                     if (entry.isDirectory) {
                         outFile.mkdirs()
@@ -202,6 +322,13 @@ object FileOperationsHelper {
                         FileOutputStream(outFile).use { fos ->
                             var len: Int
                             while (zis.read(buf).also { len = it } > 0) {
+                                if (!isActive()) {
+                                    throw InterruptedException("Extraction cancelled")
+                                }
+                                totalBytes += len
+                                if (totalBytes > maxUncompressedBytes) {
+                                    throw SecurityException("ZIP archive exceeds maximum uncompressed size limit")
+                                }
                                 fos.write(buf, 0, len)
                             }
                         }
@@ -212,6 +339,8 @@ object FileOperationsHelper {
             }
             Result.success(outFolder)
         } catch (e: Exception) {
+            // Clean up partially extracted folder on any error or security violation
+            runCatching { outFolder.deleteRecursively() }
             Result.failure(e)
         }
     }
@@ -229,10 +358,16 @@ object FileOperationsHelper {
         }
     }
 
-    fun scanStorageByExtensions(roots: List<File>, extensions: Set<String>, maxDepth: Int = 6): List<File> {
+    fun scanStorageByExtensions(
+        roots: List<File>,
+        extensions: Set<String>,
+        maxDepth: Int = 6,
+        isActive: () -> Boolean = { true }
+    ): List<File> {
         val results = mutableListOf<File>()
         val visited = HashSet<String>()
         fun walk(dir: File, depth: Int) {
+            if (!isActive() || results.size >= 500) return
             if (depth > maxDepth || !dir.exists() || !dir.isDirectory || !dir.canRead()) return
             val canon = runCatching { dir.canonicalPath }.getOrNull() ?: return
             if (!visited.add(canon)) return
@@ -240,6 +375,7 @@ object FileOperationsHelper {
             if (depth > 0 && (name.startsWith(".") || name.equals("Android", ignoreCase = true))) return
             val children = dir.listFiles() ?: return
             for (child in children) {
+                if (!isActive() || results.size >= 500) return
                 if (child.isDirectory) {
                     walk(child, depth + 1)
                 } else if (child.isFile && extensions.contains(child.extension.lowercase())) {
@@ -249,16 +385,21 @@ object FileOperationsHelper {
             }
         }
         for (root in roots) {
+            if (!isActive() || results.size >= 500) break
             walk(root, 0)
-            if (results.size >= 500) break
         }
         return results.sortedByDescending { it.lastModified() }
     }
 
-    fun findLargestFiles(roots: List<File>, limit: Int = 80): List<File> {
+    fun findLargestFiles(
+        roots: List<File>,
+        limit: Int = 80,
+        isActive: () -> Boolean = { true }
+    ): List<File> {
         val all = mutableListOf<File>()
         val visited = HashSet<String>()
         fun walk(dir: File, depth: Int) {
+            if (!isActive()) return
             if (depth > 6 || !dir.exists() || !dir.isDirectory || !dir.canRead()) return
             val canon = runCatching { dir.canonicalPath }.getOrNull() ?: return
             if (!visited.add(canon)) return
@@ -266,6 +407,7 @@ object FileOperationsHelper {
             if (depth > 0 && (name.startsWith(".") || name.equals("Android", ignoreCase = true))) return
             val children = dir.listFiles() ?: return
             for (child in children) {
+                if (!isActive()) return
                 if (child.isDirectory) {
                     walk(child, depth + 1)
                 } else if (child.isFile && child.length() > 1024L * 100L) {
@@ -277,11 +419,18 @@ object FileOperationsHelper {
                 }
             }
         }
-        roots.forEach { walk(it, 0) }
+        roots.forEach {
+            if (isActive()) walk(it, 0)
+        }
         return all.sortedByDescending { it.length() }.take(limit)
     }
 
-    fun analyzeStorage(roots: List<File>, topLimit: Int = 25): StorageAnalysisReport {
+    fun analyzeStorage(
+        roots: List<File>,
+        topLimit: Int = 25,
+        isEnglish: Boolean = false,
+        isActive: () -> Boolean = { true }
+    ): StorageAnalysisReport {
         val imgExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
         val vidExts = setOf("mp4", "mkv", "avi", "webm", "mov", "m3u8", "m3u", "ts", "flv")
         val musExts = setOf("mp3", "wav", "flac", "aac", "ogg", "m4a")
@@ -303,6 +452,7 @@ object FileOperationsHelper {
         val visited = HashSet<String>()
 
         fun walk(dir: File, depth: Int) {
+            if (!isActive()) return
             if (depth > 6 || !dir.exists() || !dir.isDirectory || !dir.canRead()) return
             val canon = runCatching { dir.canonicalPath }.getOrNull() ?: return
             if (!visited.add(canon)) return
@@ -310,6 +460,7 @@ object FileOperationsHelper {
             if (depth > 0 && (name.startsWith(".") || name.equals("Android", ignoreCase = true))) return
             val children = dir.listFiles() ?: return
             for (child in children) {
+                if (!isActive()) return
                 if (child.isDirectory) {
                     walk(child, depth + 1)
                 } else if (child.isFile) {
@@ -336,7 +487,9 @@ object FileOperationsHelper {
             }
         }
 
-        roots.forEach { walk(it, 0) }
+        roots.forEach {
+            if (isActive()) walk(it, 0)
+        }
 
         var diskTotal = 0L
         var diskFree = 0L
@@ -353,13 +506,13 @@ object FileOperationsHelper {
         val diskUsed = (diskTotal - diskFree).coerceAtLeast(0L)
 
         val categories = listOf(
-            StorageCategoryStat("images", "Resimler", "🖼", imgC, imgB),
-            StorageCategoryStat("videos", "Videolar", "🎬", vidC, vidB),
-            StorageCategoryStat("music", "Müzik", "🎵", musC, musB),
-            StorageCategoryStat("docs", "Belgeler", "📄", docC, docB),
-            StorageCategoryStat("zip", "Sıkıştırılmış", "🗜", zipC, zipB),
-            StorageCategoryStat("apks", "APK'lar", "📦", apkC, apkB),
-            StorageCategoryStat("other", "Diğer Dosyalar", "📁", othC, othB)
+            StorageCategoryStat("images", if (isEnglish) "Images" else "Resimler", "IMG", imgC, imgB),
+            StorageCategoryStat("videos", if (isEnglish) "Videos" else "Videolar", "VID", vidC, vidB),
+            StorageCategoryStat("music", if (isEnglish) "Music" else "Müzik", "AUD", musC, musB),
+            StorageCategoryStat("docs", if (isEnglish) "Documents" else "Belgeler", "DOC", docC, docB),
+            StorageCategoryStat("zip", if (isEnglish) "Archives" else "Sıkıştırılmış", "ZIP", zipC, zipB),
+            StorageCategoryStat("apks", if (isEnglish) "APKs" else "APK'lar", "APK", apkC, apkB),
+            StorageCategoryStat("other", if (isEnglish) "Other Files" else "Diğer Dosyalar", "ETC", othC, othB)
         )
 
         return StorageAnalysisReport(

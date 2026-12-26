@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Dizdar Launcher</string>
+    <string name="accessibility_description">Ensures Dizdar Launcher opens as your default home screen when pressing the remote Home button.</string>
+    <string name="cd_search_apps">Search apps</string>
+    <string name="cd_tv_inputs">TV input sources</string>
+    <string name="cd_launcher_settings">Launcher settings</string>
+    <string name="cd_system_settings">System settings</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_screensaver_overlay">Screensaver. Press any key or tap to wake.</string>
+    <string name="retry">Retry</string>
+</resources>

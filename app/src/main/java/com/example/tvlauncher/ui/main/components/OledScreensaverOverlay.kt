@@ -1,12 +1,15 @@
 package com.example.tvlauncher.ui.main.components
 
 import android.graphics.Bitmap
+import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
@@ -18,10 +21,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,10 +44,15 @@ fun OledScreensaverOverlay(
     currentTime: String,
     currentDate: String,
     folderRef: String?,
+    isEnglish: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
+
+    BackHandler(enabled = true) {
+        onDismiss()
+    }
 
     // Load image list once when screensaver starts (off main thread)
     var imageList by remember(folderRef) { mutableStateOf<List<String>>(emptyList()) }
@@ -71,14 +83,14 @@ fun OledScreensaverOverlay(
         }
     }
 
-    // Shift clock position periodically to prevent OLED burn-in
-    val offsets = remember {
+    // Normalized shift steps to prevent OLED burn-in in both pure-black and photo modes
+    val normalizedSteps = remember {
         listOf(
-            0.dp to 0.dp,
-            (-140).dp to (-70).dp,
-            140.dp to (-60).dp,
-            (-120).dp to 80.dp,
-            130.dp to 70.dp
+            0f to 0f,
+            -1f to -0.8f,
+            1f to -0.7f,
+            -0.85f to 0.9f,
+            0.9f to 0.8f
         )
     }
     var stepIndex by remember { mutableStateOf(0) }
@@ -87,22 +99,36 @@ fun OledScreensaverOverlay(
         try { focusRequester.requestFocus() } catch (_: Exception) {}
         while (true) {
             delay(45_000L)
-            stepIndex = (stepIndex + 1) % offsets.size
+            stepIndex = (stepIndex + 1) % normalizedSteps.size
         }
     }
 
-    val targetOffset = offsets[stepIndex]
-    val offsetX by animateDpAsState(targetOffset.first, animationSpec = tween(1500), label = "oled_x")
-    val offsetY by animateDpAsState(targetOffset.second, animationSpec = tween(1500), label = "oled_y")
+    val wakeHint = if (isEnglish) {
+        "Press any key or tap to wake"
+    } else {
+        "Uyanmak için herhangi bir tuşa basın veya dokunun"
+    }
+    val overlayDescription = if (isEnglish) {
+        "Screensaver active. $wakeHint"
+    } else {
+        "Ekran koruyucu etkin. $wakeHint"
+    }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(focusRequester)
-            .onKeyEvent {
-                onDismiss()
-                true
+            .focusable()
+            .semantics { contentDescription = overlayDescription }
+            .onKeyEvent { ev ->
+                if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                    onDismiss()
+                    true
+                } else {
+                    // Consume orphan ACTION_UP while overlay is visible
+                    true
+                }
             }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -110,6 +136,20 @@ fun OledScreensaverOverlay(
             ) { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
+        val compactScreen = maxWidth < 500.dp
+        val maxShiftX = (maxWidth * 0.12f).coerceIn(12.dp, 120.dp)
+        val maxShiftY = (maxHeight * 0.10f).coerceIn(10.dp, 64.dp)
+        val step = normalizedSteps[stepIndex]
+
+        val targetOffsetX = maxShiftX * step.first
+        val targetOffsetY = maxShiftY * step.second
+        val offsetX by animateDpAsState(targetOffsetX, animationSpec = tween(1500), label = "oled_x")
+        val offsetY by animateDpAsState(targetOffsetY, animationSpec = tween(1500), label = "oled_y")
+
+        // Subtle pixel shift in photo mode as well so clock never burns into OLED panels
+        val photoShiftX by animateDpAsState(14.dp * step.first, animationSpec = tween(1500), label = "photo_x")
+        val photoShiftY by animateDpAsState(10.dp * step.second, animationSpec = tween(1500), label = "photo_y")
+
         val bmp = currentBitmap
         if (bmp != null) {
             // Photo Slideshow Mode from selected device folder
@@ -126,14 +166,15 @@ fun OledScreensaverOverlay(
                 )
             }
 
-            // Subtle bottom vignette for readable clock overlay
+            // Density-independent bottom vignette for readable clock overlay
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
-                            startY = 300f
+                            0.0f to Color.Transparent,
+                            0.45f to Color.Transparent,
+                            1.0f to Color.Black.copy(alpha = 0.72f)
                         )
                     )
             )
@@ -141,44 +182,62 @@ fun OledScreensaverOverlay(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(horizontal = 40.dp, vertical = 32.dp),
+                    .safeDrawingPadding()
+                    .padding(horizontal = if (compactScreen) 20.dp else 40.dp, vertical = if (compactScreen) 20.dp else 32.dp)
+                    .offset(x = photoShiftX, y = photoShiftY),
                 horizontalAlignment = Alignment.Start
             ) {
                 Text(
                     text = currentTime,
                     color = TextPrimary,
-                    fontSize = 64.sp,
-                    fontWeight = FontWeight.Light
+                    fontSize = if (compactScreen) 48.sp else 64.sp,
+                    fontWeight = FontWeight.Light,
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.85f),
+                            offset = Offset(0f, 3f),
+                            blurRadius = 10f
+                        )
+                    )
                 )
                 Text(
                     text = currentDate,
-                    color = TextPrimary.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.titleMedium
+                    color = TextPrimary.copy(alpha = 0.90f),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.85f),
+                            offset = Offset(0f, 2f),
+                            blurRadius = 8f
+                        )
+                    )
                 )
             }
         } else {
             // Ultra-lightweight Pure Black OLED Clock Mode
             Column(
-                modifier = Modifier.offset(x = offsetX, y = offsetY),
+                modifier = Modifier
+                    .safeDrawingPadding()
+                    .padding(horizontal = 24.dp)
+                    .offset(x = offsetX, y = offsetY),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = currentTime,
-                    color = TextPrimary.copy(alpha = 0.88f),
-                    fontSize = 84.sp,
+                    color = TextPrimary.copy(alpha = 0.90f),
+                    fontSize = if (compactScreen) 58.sp else 84.sp,
                     fontWeight = FontWeight.Light
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = currentDate,
-                    color = TextSecondary.copy(alpha = 0.75f),
+                    color = TextSecondary.copy(alpha = 0.85f),
                     style = MaterialTheme.typography.titleMedium
                 )
                 Spacer(modifier = Modifier.height(24.dp))
                 Text(
-                    text = "Uyanmak için herhangi bir tuşa basın",
-                    color = TextSecondary.copy(alpha = 0.35f),
-                    style = MaterialTheme.typography.labelSmall
+                    text = wakeHint,
+                    color = TextSecondary.copy(alpha = 0.65f),
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
         }

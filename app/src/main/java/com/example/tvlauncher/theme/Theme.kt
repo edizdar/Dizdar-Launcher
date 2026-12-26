@@ -12,16 +12,15 @@ private val DarkColorScheme = darkColorScheme(
   onBackground = TextPrimary,
   onSurface = TextPrimary,
   onPrimary = BgStart,
-  onSecondary = TextPrimary
+  onSecondary = TextPrimary,
+  error = DangerRedBright,
+  onError = TextPrimary
 )
 
 @Composable
 fun TvLauncherTheme(
-  darkTheme: Boolean = true,
-  dynamicColor: Boolean = false,
   content: @Composable () -> Unit,
 ) {
-  // Always use the customized DarkColorScheme for the Android TV Launcher
   MaterialTheme(
     colorScheme = DarkColorScheme,
     typography = Typography,

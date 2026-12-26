@@ -1,4 +1,12 @@
 <resources>
     <string name="app_name">Dizdar Launcher</string>
     <string name="accessibility_description">Kumanda üzerindeki Home tuşuna basıldığında Dizdar Launcher\'ın varsayılan başlatıcı olarak açılmasını sağlar.</string>
+    <string name="cd_search_apps">Uygulama ara</string>
+    <string name="cd_tv_inputs">TV giriş kaynakları</string>
+    <string name="cd_launcher_settings">Launcher ayarları</string>
+    <string name="cd_system_settings">Sistem ayarları</string>
+    <string name="cd_back">Geri</string>
+    <string name="cd_close">Kapat</string>
+    <string name="cd_screensaver_overlay">Ekran koruyucu. Uyanmak için herhangi bir tuşa basın veya dokunun.</string>
+    <string name="retry">Tekrar Dene</string>
 </resources>

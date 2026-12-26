@@ -11,13 +11,14 @@ android {
         applicationId = "com.example.tvlauncher"
         minSdk = 24
         targetSdk = 36
-        versionCode = 48
-        versionName = "2.5.1"
+        versionCode = 51
+        versionName = "2.5.4"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -33,6 +34,10 @@ android {
       shaders = false
     }
 
+    testOptions {
+      unitTests.isReturnDefaultValues = true
+    }
+
     packaging {
       resources {
         excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -41,19 +46,21 @@ android {
 }
 
 val buildDirFile = layout.buildDirectory.asFile.get()
+val appVersionName = android.defaultConfig.versionName ?: "2.5.4"
 
 tasks.register("copyRenameApk") {
     val buildDir = buildDirFile
+    val ver = appVersionName
     doLast {
         val debugApk = File(buildDir, "outputs/apk/debug/app-debug.apk")
         if (debugApk.exists()) {
-            val destination = File(buildDir, "outputs/apk/debug/DizdarLauncher-v2.5.1.apk")
+            val destination = File(buildDir, "outputs/apk/debug/DizdarLauncher-v$ver.apk")
             debugApk.copyTo(destination, overwrite = true)
             println("APK kopyalandı ve yeniden adlandırıldı: ${destination.absolutePath}")
         }
         val releaseApk = File(buildDir, "outputs/apk/release/app-release-unsigned.apk")
         if (releaseApk.exists()) {
-            val destination = File(buildDir, "outputs/apk/release/DizdarLauncher-v2.5.1.apk")
+            val destination = File(buildDir, "outputs/apk/release/DizdarLauncher-v$ver.apk")
             releaseApk.copyTo(destination, overwrite = true)
             println("APK kopyalandı ve yeniden adlandırıldı: ${destination.absolutePath}")
         }
@@ -107,8 +114,9 @@ dependencies {
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
 
-  // Media3 ExoPlayer (HLS / M3U8 / MP4 / IPTV native TV playback)
-  implementation("androidx.media3:media3-exoplayer:1.5.1")
-  implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
-  implementation("androidx.media3:media3-ui:1.5.1")
+  // Media3 ExoPlayer (HLS / M3U8 / DASH / MP4 / IPTV native TV playback)
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.exoplayer.hls)
+  implementation(libs.androidx.media3.exoplayer.dash)
+  implementation(libs.androidx.media3.ui)
 }

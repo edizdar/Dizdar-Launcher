@@ -10,3 +10,9 @@ data class AppInfo(
     val banner: Drawable? = null,
     val cardBackgroundColor: Int = 0xFF1F2633.toInt()
 )
+
+data class AppFolder(
+    val id: String,
+    val name: String,
+    val packageNames: List<String> = emptyList()
+)

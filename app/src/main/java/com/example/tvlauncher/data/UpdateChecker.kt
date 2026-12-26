@@ -2,11 +2,17 @@ package com.example.tvlauncher.data
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,6 +20,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ReleaseInfo(
     val versionName: String,
@@ -39,6 +46,18 @@ object UpdateChecker {
     const val MEDIA_VIEWER_REPO = "edizdar/MediaViewer"
     const val MEDIA_VIEWER_PACKAGE = "com.eroldizdar.mediaviewer"
     const val DIZDAR_STORE_VIRTUAL_PACKAGE = "com.example.tvlauncher.internal.store"
+    const val APK_UPDATES_DIR = "apk_updates"
+
+    private const val STORE_CACHE_TTL_MS = 10 * 60_000L
+    private const val MAX_REPOS_TO_INSPECT = 25
+
+    private val isDownloadingApk = AtomicBoolean(false)
+    private val githubRequestSemaphore = Semaphore(3)
+
+    @Volatile
+    private var cachedDeveloperApps: List<GitHubApkApp>? = null
+    @Volatile
+    private var cachedDeveloperAppsTimestamp = 0L
 
     fun isPackageInstalled(context: Context, packageName: String): Boolean {
         return try {
@@ -47,6 +66,25 @@ object UpdateChecker {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun selectPreferredApkAsset(assets: JSONArray?): Triple<String, String, Long>? {
+        if (assets == null) return null
+        var fallback: Triple<String, String, Long>? = null
+        var preferred: Triple<String, String, Long>? = null
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            val url = asset.optString("browser_download_url", "")
+            val size = asset.optLong("size", 0L)
+            if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
+                if (fallback == null) fallback = Triple(name, url, size)
+                if (!name.contains("debug", ignoreCase = true)) {
+                    preferred = Triple(name, url, size)
+                }
+            }
+        }
+        return preferred ?: fallback
     }
 
     suspend fun fetchLatestReleaseApk(githubRepo: String, isEnglish: Boolean): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
@@ -67,28 +105,14 @@ object UpdateChecker {
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
             val tag = json.optString("tag_name", "latest")
-            val assets = json.optJSONArray("assets")
-            var fallbackApk: String? = null
-            var preferredApk: String? = null
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val asset = assets.getJSONObject(i)
-                    val name = asset.optString("name", "")
-                    val url = asset.optString("browser_download_url", "")
-                    if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
-                        if (fallbackApk == null) fallbackApk = url
-                        if (!name.contains("debug", ignoreCase = true)) {
-                            preferredApk = url
-                        }
-                    }
-                }
-            }
-            val finalUrl = preferredApk ?: fallbackApk
-            if (finalUrl.isNullOrBlank()) {
+            val chosen = selectPreferredApkAsset(json.optJSONArray("assets"))
+            if (chosen == null) {
                 val msg = if (isEnglish) "No APK asset found in latest release." else "Son sürümde indirilebilir APK bulunamadı."
                 return@withContext Result.failure(IllegalStateException(msg))
             }
-            Result.success(tag to finalUrl)
+            Result.success(tag to chosen.second)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             val msg = if (isEnglish) "Offline or GitHub unreachable." else "İnternet yok veya GitHub'a erişilemiyor."
             Result.failure(IllegalStateException(msg, e))
@@ -99,11 +123,18 @@ object UpdateChecker {
 
     suspend fun fetchDeveloperApkApps(
         username: String = "edizdar",
-        isEnglish: Boolean = false
+        isEnglish: Boolean = false,
+        forceRefresh: Boolean = false
     ): Result<List<GitHubApkApp>> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = cachedDeveloperApps
+        if (!forceRefresh && cached != null && (now - cachedDeveloperAppsTimestamp) < STORE_CACHE_TTL_MS) {
+            return@withContext Result.success(cached)
+        }
+
         var listConn: HttpURLConnection? = null
         try {
-            val reposUrl = "https://api.github.com/users/$username/repos?per_page=100&sort=updated"
+            val reposUrl = "https://api.github.com/users/$username/repos?per_page=$MAX_REPOS_TO_INSPECT&sort=updated"
             listConn = (URL(reposUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
                 readTimeout = 8000
@@ -111,14 +142,20 @@ object UpdateChecker {
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "DizdarLauncher")
             }
-            if (listConn.responseCode != HttpURLConnection.HTTP_OK) {
-                val msg = if (isEnglish) "GitHub error (HTTP ${listConn.responseCode})" else "GitHub hatası (HTTP ${listConn.responseCode})"
+            val listCode = listConn.responseCode
+            if (listCode == 403 || listCode == 429) {
+                val msg = if (isEnglish) "GitHub API rate limit reached. Try again later." else "GitHub API saatlik istek sınırına ulaşıldı. Daha sonra tekrar deneyin."
+                return@withContext Result.failure(IllegalStateException(msg))
+            }
+            if (listCode != HttpURLConnection.HTTP_OK) {
+                val msg = if (isEnglish) "GitHub error (HTTP $listCode)" else "GitHub hatası (HTTP $listCode)"
                 return@withContext Result.failure(IllegalStateException(msg))
             }
             val body = listConn.inputStream.bufferedReader().use { it.readText() }
             val reposArray = JSONArray(body)
             val candidates = mutableListOf<Triple<String, String, String>>()
             for (i in 0 until reposArray.length()) {
+                if (candidates.size >= MAX_REPOS_TO_INSPECT) break
                 val obj = reposArray.getJSONObject(i)
                 if (obj.optBoolean("fork", false) || obj.optBoolean("archived", false)) continue
                 val repoName = obj.optString("name", "")
@@ -128,58 +165,66 @@ object UpdateChecker {
                 candidates.add(Triple(repoName, pretty, desc))
             }
 
+            val rateLimited = AtomicBoolean(false)
             val found = coroutineScope {
                 candidates.map { (repoName, pretty, desc) ->
                     async(Dispatchers.IO) {
-                        var relConn: HttpURLConnection? = null
-                        try {
-                            val relUrl = "https://api.github.com/repos/$username/$repoName/releases/latest"
-                            relConn = (URL(relUrl).openConnection() as HttpURLConnection).apply {
-                                connectTimeout = 6000
-                                readTimeout = 6000
-                                requestMethod = "GET"
-                                setRequestProperty("Accept", "application/vnd.github+json")
-                                setRequestProperty("User-Agent", "DizdarLauncher")
-                            }
-                            if (relConn.responseCode != HttpURLConnection.HTTP_OK) return@async null
-                            val relBody = relConn.inputStream.bufferedReader().use { it.readText() }
-                            val relJson = JSONObject(relBody)
-                            val tag = relJson.optString("tag_name", "latest")
-                            val assets = relJson.optJSONArray("assets") ?: return@async null
-
-                            var fallback: Triple<String, String, Long>? = null
-                            var preferred: Triple<String, String, Long>? = null
-                            for (j in 0 until assets.length()) {
-                                val asset = assets.getJSONObject(j)
-                                val name = asset.optString("name", "")
-                                val url = asset.optString("browser_download_url", "")
-                                val size = asset.optLong("size", 0L)
-                                if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
-                                    if (fallback == null) fallback = Triple(name, url, size)
-                                    if (!name.contains("debug", ignoreCase = true)) {
-                                        preferred = Triple(name, url, size)
-                                    }
+                        if (rateLimited.get()) return@async null
+                        githubRequestSemaphore.withPermit {
+                            if (rateLimited.get()) return@withPermit null
+                            var relConn: HttpURLConnection? = null
+                            try {
+                                val relUrl = "https://api.github.com/repos/$username/$repoName/releases/latest"
+                                relConn = (URL(relUrl).openConnection() as HttpURLConnection).apply {
+                                    connectTimeout = 6000
+                                    readTimeout = 6000
+                                    requestMethod = "GET"
+                                    setRequestProperty("Accept", "application/vnd.github+json")
+                                    setRequestProperty("User-Agent", "DizdarLauncher")
                                 }
+                                val code = relConn.responseCode
+                                if (code == 403 || code == 429) {
+                                    rateLimited.set(true)
+                                    return@withPermit null
+                                }
+                                if (code != HttpURLConnection.HTTP_OK) return@withPermit null
+                                val relBody = relConn.inputStream.bufferedReader().use { it.readText() }
+                                val relJson = JSONObject(relBody)
+                                val tag = relJson.optString("tag_name", "latest")
+                                val chosen = selectPreferredApkAsset(relJson.optJSONArray("assets"))
+                                    ?: return@withPermit null
+                                GitHubApkApp(
+                                    repoName = repoName,
+                                    displayName = pretty,
+                                    description = desc,
+                                    versionTag = tag,
+                                    apkName = chosen.first,
+                                    apkUrl = chosen.second,
+                                    sizeBytes = chosen.third
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                null
+                            } finally {
+                                relConn?.disconnect()
                             }
-                            val chosen = preferred ?: fallback ?: return@async null
-                            GitHubApkApp(
-                                repoName = repoName,
-                                displayName = pretty,
-                                description = desc,
-                                versionTag = tag,
-                                apkName = chosen.first,
-                                apkUrl = chosen.second,
-                                sizeBytes = chosen.third
-                            )
-                        } catch (_: Exception) {
-                            null
-                        } finally {
-                            relConn?.disconnect()
                         }
                     }
                 }.awaitAll().filterNotNull()
             }
+
+            if (found.isNotEmpty() || !rateLimited.get()) {
+                cachedDeveloperApps = found
+                cachedDeveloperAppsTimestamp = System.currentTimeMillis()
+            }
+            if (found.isEmpty() && rateLimited.get()) {
+                val msg = if (isEnglish) "GitHub API rate limit reached. Try again later." else "GitHub API saatlik istek sınırına ulaşıldı. Daha sonra tekrar deneyin."
+                return@withContext Result.failure(IllegalStateException(msg))
+            }
             Result.success(found)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             val msg = if (isEnglish) "Offline or GitHub unreachable." else "İnternet yok veya GitHub'a erişilemiyor."
             Result.failure(IllegalStateException(msg, e))
@@ -191,9 +236,9 @@ object UpdateChecker {
     fun getCurrentVersionName(context: Context): String {
         return try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            info.versionName ?: "2.5.1"
-        } catch (e: Exception) {
-            "2.5.1"
+            info.versionName?.takeIf { it.isNotBlank() } ?: "0.0.0"
+        } catch (_: Exception) {
+            "0.0.0"
         }
     }
 
@@ -222,19 +267,7 @@ object UpdateChecker {
             val extractedVersion = extractSemver(rawTag).ifBlank { extractSemver(rawName) }
             val notes = json.optString("body", "").take(300)
             val htmlUrl = json.optString("html_url", "https://github.com/$GITHUB_REPO/releases")
-
-            var apkUrl: String? = null
-            val assets = json.optJSONArray("assets")
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val asset = assets.getJSONObject(i)
-                    val name = asset.optString("name", "")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = asset.optString("browser_download_url", "")
-                        break
-                    }
-                }
-            }
+            val chosenApk = selectPreferredApkAsset(json.optJSONArray("assets"))
 
             val currentVersion = getCurrentVersionName(context)
             val remoteVersion = extractedVersion.ifBlank { currentVersion }
@@ -244,11 +277,13 @@ object UpdateChecker {
                 ReleaseInfo(
                     versionName = remoteVersion,
                     releaseNotes = notes,
-                    apkDownloadUrl = apkUrl?.ifBlank { null },
+                    apkDownloadUrl = chosenApk?.second?.ifBlank { null },
                     htmlUrl = htmlUrl,
                     isUpdateAvailable = isNewer
                 )
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             val msg = if (isEnglish) "Offline or update server unreachable." else "İnternet yok veya güncelleme sunucusuna erişilemiyor."
             Result.failure(IllegalStateException(msg, e))
@@ -262,10 +297,38 @@ object UpdateChecker {
         apkUrl: String,
         fileName: String = "DizdarLauncher-update.apk"
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isDownloadingApk.compareAndSet(false, true)) {
+            return@withContext Result.failure(IllegalStateException("Başka bir APK indirmesi devam ediyor."))
+        }
         var conn: HttpURLConnection? = null
+        var tmpFile: File? = null
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+            ) {
+                withContext(Dispatchers.Main) {
+                    try {
+                        val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                            data = "package:${context.packageName}".toUri()
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(settingsIntent)
+                    } catch (_: Exception) {
+                        // Ignore if TV firmware lacks unknown sources screen
+                    }
+                }
+                return@withContext Result.failure(
+                    SecurityException("Bilinmeyen kaynaklardan uygulama yükleme izni gerekli. İzin verdikten sonra tekrar deneyin.")
+                )
+            }
+
             val safeFile = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "DizdarApp-update.apk" }
-            val outFile = File(context.cacheDir, safeFile)
+            val updatesDir = File(context.cacheDir, APK_UPDATES_DIR).apply { mkdirs() }
+            val outFile = File(updatesDir, safeFile)
+            val stagingFile = File(updatesDir, "$safeFile.tmp")
+            tmpFile = stagingFile
+            if (stagingFile.exists()) stagingFile.delete()
+
             conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
                 readTimeout = 30000
@@ -275,11 +338,26 @@ object UpdateChecker {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) {
                 return@withContext Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))
             }
+
+            val expectedLength = conn.contentLengthLong
+            var copiedBytes = 0L
             conn.inputStream.use { input ->
-                FileOutputStream(outFile).use { output ->
-                    input.copyTo(output)
+                FileOutputStream(stagingFile).use { output ->
+                    copiedBytes = input.copyTo(output)
                 }
             }
+
+            if (copiedBytes <= 0L || (expectedLength > 0L && copiedBytes != expectedLength)) {
+                stagingFile.delete()
+                return@withContext Result.failure(IllegalStateException("Eksik veya bozuk APK indirildi."))
+            }
+
+            if (outFile.exists()) outFile.delete()
+            if (!stagingFile.renameTo(outFile)) {
+                stagingFile.copyTo(outFile, overwrite = true)
+                stagingFile.delete()
+            }
+            tmpFile = null
 
             val apkUri = FileProvider.getUriForFile(
                 context,
@@ -294,10 +372,15 @@ object UpdateChecker {
                 context.startActivity(installIntent)
             }
             Result.success(Unit)
+        } catch (ce: CancellationException) {
+            tmpFile?.delete()
+            throw ce
         } catch (e: Exception) {
+            tmpFile?.delete()
             Result.failure(e)
         } finally {
             conn?.disconnect()
+            isDownloadingApk.set(false)
         }
     }
 

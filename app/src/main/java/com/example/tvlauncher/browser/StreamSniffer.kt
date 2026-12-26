@@ -1,9 +1,13 @@
 package com.example.tvlauncher.browser
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.util.Locale
 
 data class DetectedStream(
     val url: String,
@@ -20,36 +24,74 @@ data class IptvChannel(
 
 object StreamSniffer {
 
-    private val adKeywords = listOf(
-        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
-        "adservice.google", "popads.net", "popcash.net", "propellerads",
-        "exoclick", "adsterra", "taboola.com", "outbrain.com", "mgid.com",
-        "juicyads", "trafficjunky", "bet365", "1xbet", "adnxs.com"
+    const val MAX_M3U_BYTES = 512 * 1024 // 512 KB cap to prevent OOM
+    const val MAX_DETECTED_STREAMS = 30
+    private const val MAX_REDIRECTS = 5
+
+    private val GROUP_TITLE_REGEX = Regex("""group-title="([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val NON_MEDIA_EXTENSIONS = setOf(
+        ".js", ".css", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".woff", ".woff2", ".ico", ".gif", ".map", ".json"
     )
 
-    fun isBlockedAdUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        return adKeywords.any { lower.contains(it) }
+    private val adHosts = listOf(
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "adservice.google.com", "popads.net", "popcash.net", "propellerads.com",
+        "exoclick.com", "adsterra.com", "taboola.com", "outbrain.com", "mgid.com",
+        "juicyads.com", "trafficjunky.net", "adnxs.com"
+    )
+
+    fun isSafeHttpUrl(url: String): Boolean {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        return !uri.host.isNullOrBlank()
     }
 
-    fun classifyStreamUrl(url: String): String? {
-        val lower = url.lowercase()
-        // Ignore obvious non-media tracking/image/script resources
-        if (lower.endsWith(".js") || lower.endsWith(".css") || lower.endsWith(".png") ||
-            lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp") ||
-            lower.endsWith(".svg") || lower.endsWith(".woff2") || lower.endsWith(".ico")
-        ) {
-            return null
-        }
+    fun isSafeStreamScheme(url: String): Boolean {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+        return scheme in setOf("http", "https", "rtsp", "rtmp") && !uri.host.isNullOrBlank()
+    }
 
-        val cleanPath = lower.substringBefore('?').substringBefore('#')
+    fun isLoopbackOrMetadataHost(host: String?): Boolean {
+        val h = host?.lowercase(Locale.US)?.trim()?.removeSurrounding("[", "]") ?: return true
+        return h == "localhost" ||
+            h == "127.0.0.1" ||
+            h == "::1" ||
+            h == "0.0.0.0" ||
+            h.startsWith("127.") ||
+            h == "169.254.169.254"
+    }
+
+    /**
+     * Matches ad domains strictly against the URL host (exact match or subdomain),
+     * preventing false positives on Google search queries or articles mentioning ad networks.
+     */
+    fun isBlockedAdUrl(url: String): Boolean {
+        val host = runCatching { URI(url.trim()).host?.lowercase(Locale.US) }.getOrNull() ?: return false
+        if (host.isBlank()) return false
+        return adHosts.any { ad -> host == ad || host.endsWith(".$ad") }
+    }
+
+    /**
+     * Classifies playable stream URLs strictly by URL path (ignoring query-string beacons
+     * and raw .ts segment chunks / TypeScript source files).
+     */
+    fun classifyStreamUrl(url: String): String? {
+        if (!isSafeHttpUrl(url)) return null
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
+        val path = (uri.path ?: "").lowercase(Locale.US)
+        if (path.isBlank()) return null
+
+        if (NON_MEDIA_EXTENSIONS.any { path.endsWith(it) }) return null
+
+        val query = (uri.rawQuery ?: "").lowercase(Locale.US)
         return when {
-            cleanPath.endsWith(".m3u8") || lower.contains(".m3u8?") || lower.contains("master.m3u8") || lower.contains("playlist.m3u8") -> "HLS (M3U8)"
-            cleanPath.endsWith(".m3u") || lower.contains(".m3u?") || lower.contains("type=m3u") -> "IPTV (M3U)"
-            cleanPath.endsWith(".mpd") || lower.contains(".mpd?") -> "DASH (MPD)"
-            cleanPath.endsWith(".mp4") || lower.contains(".mp4?") -> "MP4 Video"
-            cleanPath.endsWith(".mkv") || cleanPath.endsWith(".webm") -> "Video"
-            cleanPath.endsWith(".ts") && !lower.contains("analytics") && !lower.contains("bundle") && lower.contains("stream") -> "TS Stream"
+            path.endsWith(".m3u8") -> "HLS (M3U8)"
+            path.endsWith(".m3u") || query.contains("type=m3u") && !path.endsWith(".html") -> "IPTV (M3U)"
+            path.endsWith(".mpd") -> "DASH (MPD)"
+            path.endsWith(".mp4") -> "MP4 Video"
+            path.endsWith(".mkv") || path.endsWith(".webm") -> "Video"
             else -> null
         }
     }
@@ -60,7 +102,19 @@ object StreamSniffer {
         if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
             return trimmed
         }
-        val looksLikeDomain = !trimmed.contains(" ") && trimmed.contains(".") && trimmed.length >= 4
+        // Reject dangerous schemes; fall back to search query instead of opening scheme
+        val lower = trimmed.lowercase(Locale.US)
+        val hasDangerousScheme = lower.startsWith("javascript:") ||
+            lower.startsWith("file:") ||
+            lower.startsWith("content:") ||
+            lower.startsWith("data:") ||
+            lower.startsWith("intent:") ||
+            lower.startsWith("blob:")
+        if (hasDangerousScheme) {
+            val encoded = java.net.URLEncoder.encode(trimmed, "UTF-8")
+            return "https://www.google.com/search?q=$encoded"
+        }
+        val looksLikeDomain = !trimmed.contains(" ") && trimmed.contains(".") && !trimmed.contains(":") && trimmed.length >= 4
         return if (looksLikeDomain) {
             "https://$trimmed"
         } else {
@@ -69,30 +123,91 @@ object StreamSniffer {
         }
     }
 
-    suspend fun fetchAndParseM3u(urlStr: String): Result<List<IptvChannel>> = withContext(Dispatchers.IO) {
+    suspend fun fetchAndParseM3u(
+        urlStr: String,
+        maxBytes: Int = MAX_M3U_BYTES
+    ): Result<List<IptvChannel>> = withContext(Dispatchers.IO) {
+        var currentUrl = normalizeInputToUrl(urlStr)
+        if (!isSafeHttpUrl(currentUrl)) {
+            return@withContext Result.failure(IllegalArgumentException("Unsupported URL scheme"))
+        }
+
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) DizdarBrowser/2.1")
+            var redirects = 0
+            while (true) {
+                val uri = URI(currentUrl)
+                if (isLoopbackOrMetadataHost(uri.host)) {
+                    return@withContext Result.failure(SecurityException("Blocked local host"))
+                }
+                conn?.disconnect()
+                conn = (URL(currentUrl).openConnection() as? HttpURLConnection)
+                    ?: return@withContext Result.failure(IllegalArgumentException("Not an HTTP URL"))
+                conn.apply {
+                    connectTimeout = 10_000
+                    readTimeout = 15_000
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android TV) DizdarBrowser/2.5")
+                }
+
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                        ?: return@withContext Result.failure(IllegalStateException("HTTP $code"))
+                    if (redirects++ >= MAX_REDIRECTS) {
+                        return@withContext Result.failure(IllegalStateException("Too many redirects"))
+                    }
+                    val nextUri = uri.resolve(location)
+                    val nextScheme = nextUri.scheme?.lowercase(Locale.US)
+                    val curScheme = uri.scheme?.lowercase(Locale.US)
+                    if (nextScheme != "http" && nextScheme != "https") {
+                        return@withContext Result.failure(SecurityException("Unsafe redirect scheme"))
+                    }
+                    if (curScheme == "https" && nextScheme == "http") {
+                        return@withContext Result.failure(SecurityException("Blocked HTTPS to HTTP downgrade"))
+                    }
+                    currentUrl = nextUri.toString()
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK) {
+                    return@withContext Result.failure(IllegalStateException("HTTP $code"))
+                }
+                break
             }
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
-                return@withContext Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))
+
+            val contentLen = conn!!.contentLengthLong
+            if (contentLen > maxBytes) {
+                return@withContext Result.failure(IllegalStateException("Playlist too large (${contentLen / 1024} KB > ${maxBytes / 1024} KB)"))
             }
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
+
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            conn.inputStream.use { inp ->
+                while (true) {
+                    val r = inp.read(buf)
+                    if (r == -1) break
+                    total += r
+                    if (total > maxBytes) {
+                        return@withContext Result.failure(IllegalStateException("Playlist exceeded ${maxBytes / 1024} KB limit"))
+                    }
+                    out.write(buf, 0, r)
+                }
+            }
+
+            val text = out.toString(Charsets.UTF_8.name())
             val channels = parseM3uContent(text)
             if (channels.isEmpty()) {
-                // If it's a direct HLS media playlist (.m3u8), expose it as a single playable stream
-                if (text.contains("#EXT-X-STREAM-INF") || text.contains("#EXTINF")) {
-                    Result.success(listOf(IptvChannel("Canlı Yayın", "HLS", urlStr)))
+                if (text.contains("#EXT-X-STREAM-INF", ignoreCase = true) || text.contains("#EXTINF", ignoreCase = true)) {
+                    Result.success(listOf(IptvChannel("Live Stream", "HLS", currentUrl)))
                 } else {
-                    Result.failure(IllegalStateException("M3U listesinde kanal bulunamadı."))
+                    Result.failure(IllegalStateException("No channels found in M3U playlist."))
                 }
             } else {
                 Result.success(channels)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
@@ -102,30 +217,34 @@ object StreamSniffer {
 
     fun parseM3uContent(content: String): List<IptvChannel> {
         val channels = mutableListOf<IptvChannel>()
-        val lines = content.lines()
         var currentName = ""
-        var currentGroup = "Genel"
+        var currentGroup = "General"
 
-        for (rawLine in lines) {
+        for (rawLine in content.lineSequence()) {
             val line = rawLine.trim()
             if (line.isBlank()) continue
             if (line.startsWith("#EXTINF", ignoreCase = true)) {
-                val groupMatch = Regex("""group-title="([^"]*)"""").find(line)
-                currentGroup = groupMatch?.groupValues?.getOrNull(1)?.ifBlank { "Genel" } ?: "Genel"
-                currentName = line.substringAfterLast(',', "").trim().ifBlank { "Kanal ${channels.size + 1}" }
-            } else if (!line.startsWith("#") && (line.startsWith("http://") || line.startsWith("https://") || line.startsWith("rtmp://") || line.startsWith("rtsp://"))) {
-                // Skip HLS segment chunks (.ts) inside media playlists
+                val groupMatch = GROUP_TITLE_REGEX.find(line)
+                currentGroup = groupMatch?.groupValues?.getOrNull(1)?.ifBlank { "General" } ?: "General"
+                currentName = line.substringAfterLast(',', "").trim().ifBlank { "Channel ${channels.size + 1}" }
+            } else if (
+                !line.startsWith("#") &&
+                (line.startsWith("http://", ignoreCase = true) ||
+                    line.startsWith("https://", ignoreCase = true) ||
+                    line.startsWith("rtmp://", ignoreCase = true) ||
+                    line.startsWith("rtsp://", ignoreCase = true))
+            ) {
                 if (currentName.isNotBlank() || !line.endsWith(".ts", ignoreCase = true)) {
                     channels.add(
                         IptvChannel(
-                            name = currentName.ifBlank { "Yayın ${channels.size + 1}" },
+                            name = currentName.ifBlank { "Stream ${channels.size + 1}" },
                             group = currentGroup,
                             url = line
                         )
                     )
                 }
                 currentName = ""
-                currentGroup = "Genel"
+                currentGroup = "General"
             }
         }
         return channels

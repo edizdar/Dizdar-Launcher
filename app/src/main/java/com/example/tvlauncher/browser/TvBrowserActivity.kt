@@ -3,7 +3,10 @@ package com.example.tvlauncher.browser
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.drawable.GradientDrawable
+import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputType
@@ -14,8 +17,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.net.Uri
-import android.net.http.SslError
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
@@ -35,15 +36,20 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -53,37 +59,83 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.tvlauncher.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
+
+private data class PendingApkRequest(
+    val url: String,
+    val fileName: String,
+    val contentDisposition: String?,
+    val mimeType: String?,
+    val referer: String?
+)
 
 class TvBrowserActivity : ComponentActivity() {
 
     private var incomingUrlState by mutableStateOf<String?>(null)
+    private var incomingIntentNonce by mutableStateOf(0)
+    private var isEnglishState by mutableStateOf(false)
 
     private fun extractUrlFromIntent(intent: Intent?): String? {
         val extra = intent?.getStringExtra("initial_url")?.trim()
-        if (!extra.isNullOrBlank()) return extra
+        if (!extra.isNullOrBlank() && StreamSniffer.isSafeHttpUrl(extra)) return extra
         val data = intent?.dataString?.trim()
-        if (!data.isNullOrBlank() && (data.startsWith("http://", true) || data.startsWith("https://", true))) {
-            return data
-        }
+        if (!data.isNullOrBlank() && StreamSniffer.isSafeHttpUrl(data)) return data
         return null
     }
 
+    private fun resolveIsEnglish(intent: Intent?): Boolean {
+        if (intent != null && intent.hasExtra("is_english")) {
+            val v = intent.getBooleanExtra("is_english", false)
+            BrowserPrefs.saveEnglishPref(this, v)
+            return v
+        }
+        return BrowserPrefs.getSavedEnglishPref(this) ?: (Locale.getDefault().language != "tr")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Multi-process WebView fix: set distinct data directory suffix BEFORE any WebView class loads
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { WebView.setDataDirectorySuffix("browser") }
+        }
         super.onCreate(savedInstanceState)
+
+        // Honor any wipe requested while browser was removed from the main launcher process
+        if (BrowserPrefs.consumePendingWipe(this)) {
+            runCatching {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                WebStorage.getInstance().deleteAllData()
+            }
+        }
+
+        isEnglishState = resolveIsEnglish(intent)
         incomingUrlState = extractUrlFromIntent(intent)
+        incomingIntentNonce++
+
         setContent {
             TvLauncherTheme {
                 TvBrowserScreen(
                     initialUrl = incomingUrlState,
+                    intentNonce = incomingIntentNonce,
+                    isEnglish = isEnglishState,
                     onCloseBrowser = { finishAndRemoveTask() }
                 )
             }
@@ -93,12 +145,26 @@ class TvBrowserActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractUrlFromIntent(intent)?.let { incomingUrlState = it }
+        isEnglishState = resolveIsEnglish(intent)
+        val url = extractUrlFromIntent(intent)
+        if (!url.isNullOrBlank()) {
+            incomingUrlState = url
+            incomingIntentNonce++
+        }
     }
+}
 
-    override fun onDestroy() {
-        super.onDestroy()
-        android.os.Process.killProcess(android.os.Process.myPid())
+private fun destroyWebViewSafely(wv: WebView?) {
+    if (wv == null) return
+    runCatching {
+        wv.stopLoading()
+        wv.setDownloadListener(null)
+        wv.webChromeClient = null
+        wv.webViewClient = WebViewClient()
+        wv.loadUrl("about:blank")
+        wv.clearHistory()
+        wv.removeAllViews()
+        wv.destroy()
     }
 }
 
@@ -106,9 +172,14 @@ class TvBrowserActivity : ComponentActivity() {
 @Composable
 private fun TvBrowserScreen(
     initialUrl: String? = null,
+    intentNonce: Int = 0,
+    isEnglish: Boolean = false,
     onCloseBrowser: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current.density.coerceAtLeast(1f)
     val scope = rememberCoroutineScope()
 
     var hasLoadedAnyPage by remember { mutableStateOf(false) }
@@ -118,6 +189,12 @@ private fun TvBrowserScreen(
     var loadProgress by remember { mutableStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var addressEditTextRef by remember { mutableStateOf<EditText?>(null) }
+
+    // Thread-safe snapshots read by WebViewClient.shouldInterceptRequest (background IO thread)
+    val currentUrlRef = remember { AtomicReference("") }
+    val currentTitleRef = remember { AtomicReference("Dizdar Browser") }
+    LaunchedEffect(currentUrl) { currentUrlRef.set(currentUrl) }
+    LaunchedEffect(currentTitle) { currentTitleRef.set(currentTitle) }
 
     var bookmarks by remember { mutableStateOf(BrowserPrefs.getBookmarks(context)) }
     val detectedStreams = remember { mutableStateListOf<DetectedStream>() }
@@ -134,8 +211,11 @@ private fun TvBrowserScreen(
     var lastNormalOkMs by remember { mutableStateOf(0L) }
 
     var downloadStatus by remember { mutableStateOf<String?>(null) }
-    var pendingSslError by remember { mutableStateOf<Pair<SslErrorHandler, String>?>(null) }
-    val allowedSslHosts = remember { mutableSetOf<String>() }
+    var pendingApkDownload by remember { mutableStateOf<PendingApkRequest?>(null) }
+    var pendingSslErrorUrl by remember { mutableStateOf<String?>(null) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var pendingDeleteBookmark by remember { mutableStateOf<BookmarkItem?>(null) }
+
     var isCursorMode by remember { mutableStateOf(false) }
     var webAreaSize by remember { mutableStateOf(IntSize(1280, 640)) }
     var cursorX by remember { mutableStateOf(640f) }
@@ -144,95 +224,126 @@ private fun TvBrowserScreen(
     val addressBarFocus = remember { FocusRequester() }
     val isCurrentBookmarked = currentUrl.isNotBlank() && bookmarks.any { it.url.equals(currentUrl, ignoreCase = true) }
 
-    // Focus the address / search bar immediately, or open initialUrl if provided (e.g. Cloud Storage or external ACTION_VIEW link)
-    LaunchedEffect(initialUrl) {
-        delay(250)
-        if (!initialUrl.isNullOrBlank()) {
-            val targetUrl = StreamSniffer.normalizeInputToUrl(initialUrl)
-            addressText = targetUrl
-            addressEditTextRef?.setText(targetUrl)
-            currentUrl = targetUrl
-            hasLoadedAnyPage = true
-            isCursorMode = true
-            val isDirectApk = targetUrl.substringBefore('?').endsWith(".apk", ignoreCase = true)
-            if (isDirectApk) {
-                val fileName = URLUtil.guessFileName(targetUrl, null, "application/vnd.android.package-archive")
-                    .let { if (!it.endsWith(".apk", ignoreCase = true)) "$it.apk" else it }
-                downloadStatus = "İndiriliyor: $fileName (0%)"
-                val res = BrowserDownloader.downloadFile(
-                    context = context,
-                    urlStr = targetUrl,
-                    suggestedName = fileName,
-                    referer = targetUrl
-                ) { pct ->
-                    downloadStatus = "İndiriliyor: $fileName ($pct%)"
-                }
-                res.fold(
-                    onSuccess = { file ->
-                        downloadStatus = null
-                        Toast.makeText(context, "APK indirildi, kurulum açılıyor...", Toast.LENGTH_SHORT).show()
-                        BrowserDownloader.installApk(context, file).onFailure { err ->
-                            Toast.makeText(context, "Kurulum açılamadı: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
-                        }
-                    },
-                    onFailure = { err ->
-                        downloadStatus = null
-                        Toast.makeText(context, "İndirme hatası: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
-                    }
-                )
-            } else {
-                webViewRef?.loadUrl(targetUrl)
+    val anyModalOpen = showBookmarksOverlay ||
+        showStreamsOverlay ||
+        showIptvOverlay ||
+        activePlayerStream != null ||
+        customFullscreenView != null ||
+        pendingSslErrorUrl != null ||
+        pendingApkDownload != null ||
+        showClearConfirm ||
+        pendingDeleteBookmark != null
+
+    // Sync WebView focusability & clear toolbar focus glow when entering virtual cursor mode
+    LaunchedEffect(isCursorMode, webViewRef) {
+        val wv = webViewRef
+        if (isCursorMode) {
+            focusManager.clearFocus(force = true)
+            addressEditTextRef?.clearFocus()
+            wv?.isFocusable = false
+            wv?.isFocusableInTouchMode = false
+        } else {
+            wv?.isFocusable = true
+            wv?.isFocusableInTouchMode = true
+        }
+    }
+
+    // Forward Activity ON_PAUSE / ON_RESUME to WebView so media/JS never run in background
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            val wv = webViewRef ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> wv.onPause()
+                Lifecycle.Event.ON_RESUME -> if (activePlayerStream == null) wv.onResume()
+                else -> {}
             }
-        } else {
-            try {
-                addressEditTextRef?.requestFocus()
-            } catch (_: Exception) {}
         }
-    }
-
-    LaunchedEffect(showSideStreamPrompt) {
-        if (showSideStreamPrompt) {
-            delay(12_000L)
-            showSideStreamPrompt = false
-        }
-    }
-
-    // Pause WebView media & network timers while built-in ExoPlayer is playing so audio/bandwidth never double-play
-    LaunchedEffect(activePlayerStream) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (activePlayerStream != null) {
-            try {
-                wv.evaluateJavascript(
-                    "(function(){var m=document.querySelectorAll('video,audio');for(var i=0;i<m.length;i++){try{m[i].pause();m[i].muted=true;}catch(e){}}})();",
-                    null
-                )
-            } catch (_: Exception) {}
-            wv.onPause()
-            wv.pauseTimers()
-        } else {
-            wv.resumeTimers()
-            wv.onResume()
-            try {
-                wv.evaluateJavascript(
-                    "(function(){var m=document.querySelectorAll('video,audio');for(var i=0;i<m.length;i++){try{m[i].muted=false;}catch(e){}}})();",
-                    null
-                )
-            } catch (_: Exception) {}
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            destroyWebViewSafely(webViewRef)
+            webViewRef = null
         }
     }
 
     fun hideKeyboard() {
-        try {
+        runCatching {
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            addressEditTextRef?.windowToken?.let { imm?.hideSoftInputFromWindow(it, 0) }
-        } catch (_: Exception) {}
+            val token = addressEditTextRef?.windowToken ?: webViewRef?.windowToken
+            if (token != null) imm?.hideSoftInputFromWindow(token, 0)
+        }
     }
 
     fun activateCursorMode() {
         if (!hasLoadedAnyPage) return
         hideKeyboard()
         addressEditTextRef?.clearFocus()
+        focusManager.clearFocus(force = true)
         isCursorMode = true
+    }
+
+    fun requestDownloadConfirmation(url: String, contentDisposition: String?, mimeType: String?, referer: String?) {
+        val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            .let { if (!it.endsWith(".apk", ignoreCase = true) && url.contains(".apk", ignoreCase = true)) "$it.apk" else it }
+        val fileName = BrowserDownloader.sanitizeFileName(guessed)
+        isCursorMode = false
+        pendingApkDownload = PendingApkRequest(
+            url = url,
+            fileName = fileName,
+            contentDisposition = contentDisposition,
+            mimeType = mimeType,
+            referer = referer
+        )
+    }
+
+    fun executeConfirmedDownload(req: PendingApkRequest) {
+        scope.launch {
+            downloadStatus = if (isEnglish) "Downloading: ${req.fileName} (0%)" else "İndiriliyor: ${req.fileName} (0%)"
+            val res = BrowserDownloader.downloadFile(
+                context = context,
+                urlStr = req.url,
+                suggestedName = req.fileName,
+                referer = req.referer
+            ) { pct ->
+                downloadStatus = if (isEnglish) "Downloading: ${req.fileName} ($pct%)" else "İndiriliyor: ${req.fileName} ($pct%)"
+            }
+            res.fold(
+                onSuccess = { file ->
+                    downloadStatus = null
+                    if (file.name.endsWith(".apk", ignoreCase = true)) {
+                        Toast.makeText(
+                            context,
+                            if (isEnglish) "APK downloaded, opening installer..." else "APK indirildi, kurulum açılıyor...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        BrowserDownloader.installApk(context, file).onFailure { err ->
+                            val msg = if (err is InstallPermissionRequiredException) {
+                                if (isEnglish) "Please allow 'Install unknown apps' for Dizdar Launcher, then retry."
+                                else "Lütfen Dizdar Launcher için 'Bilinmeyen uygulama yükleme' iznini açın."
+                            } else {
+                                if (isEnglish) "Could not open installer: ${err.localizedMessage}"
+                                else "Kurulum açılamadı: ${err.localizedMessage}"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        Toast.makeText(
+                            context,
+                            if (isEnglish) "Downloaded: ${file.name}" else "Dosya indirildi: ${file.name}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                },
+                onFailure = { err ->
+                    downloadStatus = null
+                    Toast.makeText(
+                        context,
+                        if (isEnglish) "Download failed: ${err.localizedMessage}" else "İndirme hatası: ${err.localizedMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            )
+        }
     }
 
     fun navigateTo(rawInput: String) {
@@ -248,46 +359,125 @@ private fun TvBrowserScreen(
         showSideStreamPrompt = false
         dismissedSidePromptForUrl = ""
         showBookmarksOverlay = false
+
+        val isDirectApk = targetUrl.substringBefore('?').endsWith(".apk", ignoreCase = true)
+        if (isDirectApk) {
+            requestDownloadConfirmation(targetUrl, null, "application/vnd.android.package-archive", targetUrl)
+            return
+        }
+
+        val alreadyMounted = hasLoadedAnyPage
         hasLoadedAnyPage = true
         isCursorMode = true
-        webViewRef?.loadUrl(targetUrl)
+        // Load directly ONLY if WebView is already mounted; otherwise AndroidView factory loads `currentUrl` once
+        if (alreadyMounted) {
+            webViewRef?.loadUrl(targetUrl)
+        }
     }
 
-    fun startApkDownload(url: String, contentDisposition: String?, mimeType: String?) {
-        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            .let { if (!it.endsWith(".apk", ignoreCase = true) && url.contains(".apk", ignoreCase = true)) "$it.apk" else it }
-        scope.launch {
-            downloadStatus = "İndiriliyor: $fileName (0%)"
-            val res = BrowserDownloader.downloadFile(
-                context = context,
-                urlStr = url,
-                suggestedName = fileName,
-                referer = currentUrl
-            ) { pct ->
-                downloadStatus = "İndiriliyor: $fileName ($pct%)"
-            }
-            res.fold(
-                onSuccess = { file ->
-                    downloadStatus = null
-                    if (file.name.endsWith(".apk", ignoreCase = true)) {
-                        Toast.makeText(context, "APK indirildi, kurulum açılıyor...", Toast.LENGTH_SHORT).show()
-                        BrowserDownloader.installApk(context, file).onFailure { err ->
-                            Toast.makeText(context, "Kurulum açılamadı: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
-                        }
-                    } else {
-                        Toast.makeText(context, "Dosya indirildi: ${file.name}", Toast.LENGTH_LONG).show()
-                    }
-                },
-                onFailure = { err ->
-                    downloadStatus = null
-                    Toast.makeText(context, "İndirme hatası: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+    fun goHomeBlank() {
+        hideKeyboard()
+        destroyWebViewSafely(webViewRef)
+        webViewRef = null
+        detectedStreams.clear()
+        showSideStreamPrompt = false
+        dismissedSidePromptForUrl = ""
+        currentUrl = ""
+        currentTitle = "Dizdar Browser"
+        addressText = ""
+        addressEditTextRef?.setText("")
+        isCursorMode = false
+        hasLoadedAnyPage = false
+        addressEditTextRef?.requestFocus()
+    }
+
+    fun performFullWipe() {
+        hideKeyboard()
+        destroyWebViewSafely(webViewRef)
+        webViewRef = null
+        runCatching {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+            WebStorage.getInstance().deleteAllData()
+        }
+        detectedStreams.clear()
+        showSideStreamPrompt = false
+        dismissedSidePromptForUrl = ""
+        hasLoadedAnyPage = false
+        isCursorMode = false
+        currentUrl = ""
+        currentTitle = "Dizdar Browser"
+        addressText = ""
+        addressEditTextRef?.setText("")
+        Toast.makeText(
+            context,
+            if (isEnglish) "History, cookies, and cache cleared." else "Geçmiş, çerezler ve önbellek tamamen temizlendi.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    // Handle initial or onNewIntent URL cleanly (never double-downloads direct APKs)
+    LaunchedEffect(initialUrl, intentNonce) {
+        delay(200)
+        if (!initialUrl.isNullOrBlank()) {
+            val targetUrl = StreamSniffer.normalizeInputToUrl(initialUrl)
+            addressText = targetUrl
+            addressEditTextRef?.setText(targetUrl)
+            currentUrl = targetUrl
+            val isDirectApk = targetUrl.substringBefore('?').endsWith(".apk", ignoreCase = true)
+            if (isDirectApk) {
+                // Do NOT set hasLoadedAnyPage = true so WebView does not load & double-download the same APK
+                requestDownloadConfirmation(targetUrl, null, "application/vnd.android.package-archive", targetUrl)
+            } else {
+                val alreadyMounted = hasLoadedAnyPage
+                hasLoadedAnyPage = true
+                isCursorMode = true
+                if (alreadyMounted) {
+                    webViewRef?.loadUrl(targetUrl)
                 }
-            )
+            }
+        } else if (!hasLoadedAnyPage) {
+            runCatching { addressEditTextRef?.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(showSideStreamPrompt) {
+        if (showSideStreamPrompt) {
+            delay(12_000L)
+            showSideStreamPrompt = false
+        }
+    }
+
+    // Pause WebView media & network timers while built-in ExoPlayer is playing
+    LaunchedEffect(activePlayerStream) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (activePlayerStream != null) {
+            runCatching {
+                wv.evaluateJavascript(
+                    "(function(){var m=document.querySelectorAll('video,audio');for(var i=0;i<m.length;i++){try{m[i].pause();m[i].muted=true;}catch(e){}}})();",
+                    null
+                )
+            }
+            wv.onPause()
+            wv.pauseTimers()
+        } else {
+            wv.resumeTimers()
+            wv.onResume()
+            runCatching {
+                wv.evaluateJavascript(
+                    "(function(){var m=document.querySelectorAll('video,audio');for(var i=0;i<m.length;i++){try{m[i].muted=false;}catch(e){}}})();",
+                    null
+                )
+            }
         }
     }
 
     BackHandler(enabled = true) {
         when {
+            showClearConfirm -> showClearConfirm = false
+            pendingDeleteBookmark != null -> pendingDeleteBookmark = null
+            pendingApkDownload != null -> pendingApkDownload = null
+            pendingSslErrorUrl != null -> pendingSslErrorUrl = null
             customFullscreenView != null -> {
                 customFullscreenCallback?.onCustomViewHidden()
                 customFullscreenView = null
@@ -321,54 +511,64 @@ private fun TvBrowserScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(BgStart, BgEnd)))
+            .safeDrawingPadding()
+            .imePadding()
             .onPreviewKeyEvent { keyEvent ->
-                if (!hasLoadedAnyPage || showBookmarksOverlay || showStreamsOverlay || showIptvOverlay || activePlayerStream != null || showSideStreamPrompt || customFullscreenView != null || pendingSslError != null) {
+                if (!hasLoadedAnyPage || anyModalOpen || showSideStreamPrompt) {
                     return@onPreviewKeyEvent false
                 }
                 val native = keyEvent.nativeKeyEvent
                 if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
 
-                // Pressing DPAD_DOWN from the top toolbar always re-activates the virtual mouse cursor
                 if (!isCursorMode) {
-                    if (native.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    // When in native WebView focus mode, MENU returns to address bar cleanly
+                    if (native.keyCode == KeyEvent.KEYCODE_MENU) {
+                        addressEditTextRef?.requestFocus()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (native.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && addressEditTextRef?.hasFocus() == true) {
                         activateCursorMode()
                         return@onPreviewKeyEvent true
                     }
                     return@onPreviewKeyEvent false
                 }
 
-                val step = if (native.repeatCount > 3) 44f else 24f
-                val maxX = (webAreaSize.width - 12).coerceAtLeast(100).toFloat()
-                val maxY = (webAreaSize.height - 12).coerceAtLeast(100).toFloat()
+                // Density-scaled virtual cursor movement speed (dp -> px)
+                val step = (if (native.repeatCount > 3) 28f else 15f) * density
+                val edgePad = 8f * density
+                val topExitThreshold = 20f * density
+                val scrollStepPx = (90f * density).toInt()
+                val maxX = (webAreaSize.width - edgePad).coerceAtLeast(100f)
+                val maxY = (webAreaSize.height - edgePad).coerceAtLeast(100f)
 
                 when (native.keyCode) {
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        cursorX = (cursorX - step).coerceIn(8f, maxX)
+                        cursorX = (cursorX - step).coerceIn(edgePad, maxX)
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        cursorX = (cursorX + step).coerceIn(8f, maxX)
+                        cursorX = (cursorX + step).coerceIn(edgePad, maxX)
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_UP -> {
-                        if (cursorY <= 24f) {
+                        if (cursorY <= topExitThreshold) {
                             val wv = webViewRef
                             if (wv != null && wv.scrollY > 0) {
-                                wv.scrollBy(0, -140)
+                                wv.scrollBy(0, -scrollStepPx)
                             } else {
                                 isCursorMode = false
                                 addressEditTextRef?.requestFocus()
                             }
                         } else {
-                            cursorY = (cursorY - step).coerceIn(8f, maxY)
+                            cursorY = (cursorY - step).coerceIn(edgePad, maxY)
                         }
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (cursorY >= maxY - 24f) {
-                            webViewRef?.scrollBy(0, 140)
+                        if (cursorY >= maxY - topExitThreshold) {
+                            webViewRef?.scrollBy(0, scrollStepPx)
                         } else {
-                            cursorY = (cursorY + step).coerceIn(8f, maxY)
+                            cursorY = (cursorY + step).coerceIn(edgePad, maxY)
                         }
                         true
                     }
@@ -383,11 +583,10 @@ private fun TvBrowserScreen(
                             wv.dispatchTouchEvent(up)
                             down.recycle()
                             up.recycle()
+
+                            val cssX = (cursorX / density).toInt()
+                            val cssY = (cursorY / density).toInt()
                             if (isDoubleOk) {
-                                // Double-OK on a video enters fullscreen just like mouse double-click
-                                val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
-                                val cssX = (cursorX / density).toInt()
-                                val cssY = (cursorY / density).toInt()
                                 wv.evaluateJavascript(
                                     """
                                     (function(){
@@ -409,6 +608,36 @@ private fun TvBrowserScreen(
                                     """.trimIndent(),
                                     null
                                 )
+                            } else {
+                                // If user clicked an editable text input, unlock WebView focus & show IME
+                                wv.evaluateJavascript(
+                                    """
+                                    (function(){
+                                      var el = document.elementFromPoint($cssX, $cssY);
+                                      var ae = document.activeElement;
+                                      function isEditable(n){
+                                        if (!n) return false;
+                                        var t = (n.tagName || '').toUpperCase();
+                                        if (t === 'TEXTAREA' || n.isContentEditable) return true;
+                                        if (t === 'INPUT') {
+                                          var tp = (n.type || 'text').toLowerCase();
+                                          return ['button','submit','reset','checkbox','radio','range','color','hidden','image'].indexOf(tp) === -1;
+                                        }
+                                        return false;
+                                      }
+                                      return (isEditable(el) || isEditable(ae)) ? "EDIT" : "NO";
+                                    })();
+                                    """.trimIndent()
+                                ) { raw ->
+                                    if (raw?.contains("EDIT") == true) {
+                                        isCursorMode = false
+                                        wv.isFocusable = true
+                                        wv.isFocusableInTouchMode = true
+                                        wv.requestFocus()
+                                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                                        imm?.showSoftInput(wv, InputMethodManager.SHOW_IMPLICIT)
+                                    }
+                                }
                             }
                         }
                         true
@@ -422,238 +651,98 @@ private fun TvBrowserScreen(
                 }
             }
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Top Standard Browser Bar (Native TV EditText for guaranteed D-pad & Keyboard support)
-            Surface(
-                color = Color(0xF5080B11),
-                border = BorderStroke(1.dp, Color(0x28FFFFFF)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ToolbarButton(
-                        text = "←",
-                        onClick = { webViewRef?.let { if (it.canGoBack()) it.goBack() } }
-                    )
-                    ToolbarButton(
-                        text = "→",
-                        onClick = { webViewRef?.let { if (it.canGoForward()) it.goForward() } }
-                    )
-                    ToolbarButton(
-                        text = "↻",
-                        onClick = { webViewRef?.reload() }
-                    )
-                    ToolbarButton(
-                        text = "⌂",
-                        onClick = {
-                            hideKeyboard()
-                            try {
-                                webViewRef?.stopLoading()
-                                webViewRef?.loadUrl("about:blank")
-                            } catch (_: Exception) {}
-                            detectedStreams.clear()
-                            showSideStreamPrompt = false
-                            dismissedSidePromptForUrl = ""
-                            currentUrl = ""
-                            addressText = ""
-                            addressEditTextRef?.setText("")
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = !anyModalOpen }
+        ) {
+            BrowserTopToolbar(
+                isEnglish = isEnglish,
+                isCursorMode = isCursorMode,
+                hasLoadedAnyPage = hasLoadedAnyPage,
+                isCurrentBookmarked = isCurrentBookmarked,
+                bookmarksCount = bookmarks.size,
+                detectedStreamsCount = detectedStreams.size,
+                addressBarFocus = addressBarFocus,
+                onEditTextCreated = { addressEditTextRef = it },
+                onBack = { webViewRef?.let { if (it.canGoBack()) it.goBack() } },
+                onForward = { webViewRef?.let { if (it.canGoForward()) it.goForward() } },
+                onReload = { webViewRef?.reload() },
+                onHome = { goHomeBlank() },
+                onToggleCursor = {
+                    if (hasLoadedAnyPage) {
+                        if (isCursorMode) {
                             isCursorMode = false
-                            hasLoadedAnyPage = false
                             addressEditTextRef?.requestFocus()
+                        } else {
+                            activateCursorMode()
                         }
-                    )
-
-                    // Native Android EditText — works reliably with every Android TV remote & Gboard TV
-                    AndroidView(
-                        factory = { ctx ->
-                            EditText(ctx).apply {
-                                addressEditTextRef = this
-                                hint = "Google'da ara veya site adresi yaz (örn: youtube.com)..."
-                                setHintTextColor(0xFF94A3B8.toInt())
-                                setTextColor(0xFFFFFFFF.toInt())
-                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                                setSingleLine(true)
-                                gravity = Gravity.CENTER_VERTICAL
-                                setPadding(24, 12, 24, 12)
-                                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-                                imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                                isFocusable = true
-                                isFocusableInTouchMode = true
-
-                                val bgNormal = GradientDrawable().apply {
-                                    setColor(0xFF141B29.toInt())
-                                    cornerRadius = 18f
-                                    setStroke(2, 0x44FFFFFF)
-                                }
-                                val bgFocused = GradientDrawable().apply {
-                                    setColor(0xFF1A2438.toInt())
-                                    cornerRadius = 18f
-                                    setStroke(4, 0xFF00E5FF.toInt())
-                                }
-                                background = bgNormal
-
-                                setOnFocusChangeListener { v, hasFocus ->
-                                    background = if (hasFocus) bgFocused else bgNormal
-                                    if (hasFocus) {
-                                        isCursorMode = false
-                                    }
-                                }
-
-                                setOnClickListener {
-                                    requestFocus()
-                                    selectAll()
-                                    val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                                    imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
-                                }
-
-                                setOnEditorActionListener { v, actionId, event ->
-                                    if (actionId == EditorInfo.IME_ACTION_GO ||
-                                        actionId == EditorInfo.IME_ACTION_SEARCH ||
-                                        actionId == EditorInfo.IME_ACTION_DONE ||
-                                        (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
-                                    ) {
-                                        val q = v.text?.toString() ?: ""
-                                        addressText = q
-                                        navigateTo(q)
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-
-                                setOnKeyListener { v, keyCode, event ->
-                                    if (event.action == KeyEvent.ACTION_DOWN) {
-                                        when (keyCode) {
-                                            KeyEvent.KEYCODE_DPAD_CENTER -> {
-                                                (v as? EditText)?.selectAll()
-                                                val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                                                imm?.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
-                                                true
-                                            }
-                                            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                                                val q = (v as EditText).text?.toString() ?: ""
-                                                addressText = q
-                                                navigateTo(q)
-                                                true
-                                            }
-                                            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                                if (hasLoadedAnyPage) {
-                                                    activateCursorMode()
-                                                    true
-                                                } else false
-                                            }
-                                            else -> false
-                                        }
-                                    } else false
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .focusRequester(addressBarFocus)
-                    )
-
-                    ToolbarButton(
-                        text = "⌫",
-                        onClick = {
-                            addressText = ""
-                            addressEditTextRef?.let { et ->
-                                et.setText("")
-                                et.requestFocus()
-                                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                                imm?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
-                            }
+                    }
+                },
+                onAddressChanged = { addressText = it },
+                onNavigate = { navigateTo(it) },
+                onClearAddress = {
+                    addressText = ""
+                    addressEditTextRef?.let { et ->
+                        et.setText("")
+                        et.requestFocus()
+                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                        imm?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                },
+                onGoClick = {
+                    val q = addressEditTextRef?.text?.toString() ?: addressText
+                    addressText = q
+                    navigateTo(q)
+                },
+                onToggleBookmark = {
+                    if (currentUrl.isNotBlank()) {
+                        val wasBookmarked = isCurrentBookmarked
+                        val updated = if (wasBookmarked) {
+                            bookmarks.filterNot { it.url.equals(currentUrl, ignoreCase = true) }
+                        } else {
+                            bookmarks + BookmarkItem(currentTitle.ifBlank { currentUrl }, currentUrl)
                         }
-                    )
-
-                    ToolbarButton(
-                        text = "Ara / Git",
-                        highlight = true,
-                        onClick = {
-                            val q = addressEditTextRef?.text?.toString() ?: addressText
-                            addressText = q
-                            navigateTo(q)
-                        }
-                    )
-
-                    ToolbarButton(
-                        text = if (isCurrentBookmarked) "★" else "☆",
-                        highlight = isCurrentBookmarked,
-                        onClick = {
-                            if (currentUrl.isNotBlank()) {
-                                val updated = if (isCurrentBookmarked) {
-                                    bookmarks.filterNot { it.url.equals(currentUrl, ignoreCase = true) }
-                                } else {
-                                    bookmarks + BookmarkItem(currentTitle.ifBlank { currentUrl }, currentUrl)
-                                }
-                                bookmarks = updated
-                                BrowserPrefs.saveBookmarks(context, updated)
-                                Toast.makeText(
-                                    context,
-                                    if (isCurrentBookmarked) "Yer imlerinden çıkarıldı" else "Yer imlerine eklendi",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                        bookmarks = updated
+                        BrowserPrefs.saveBookmarks(context, updated)
+                        Toast.makeText(
+                            context,
+                            if (wasBookmarked) {
+                                if (isEnglish) "Removed from bookmarks" else "Yer imlerinden çıkarıldı"
                             } else {
-                                Toast.makeText(context, "Önce bir site açın, sonra ★ ile yer imlerine ekleyin.", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    )
+                                if (isEnglish) "Added to bookmarks" else "Yer imlerine eklendi"
+                            },
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            if (isEnglish) "Open a website first to bookmark it." else "Önce bir site açın, sonra yer imlerine ekleyin.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onOpenBookmarks = {
+                    isCursorMode = false
+                    showBookmarksOverlay = true
+                },
+                onOpenStreams = {
+                    isCursorMode = false
+                    showStreamsOverlay = true
+                },
+                onOpenIptv = {
+                    isCursorMode = false
+                    pendingIptvUrl = null
+                    showIptvOverlay = true
+                },
+                onRequestWipe = {
+                    isCursorMode = false
+                    showClearConfirm = true
+                },
+                onClose = onCloseBrowser,
+                onActivateCursor = { activateCursorMode() }
+            )
 
-                    ToolbarButton(
-                        text = "Yer İmleri (${bookmarks.size})",
-                        onClick = {
-                            isCursorMode = false
-                            showBookmarksOverlay = true
-                        }
-                    )
-
-                    ToolbarButton(
-                        text = "IPTV",
-                        onClick = {
-                            isCursorMode = false
-                            pendingIptvUrl = null
-                            showIptvOverlay = true
-                        }
-                    )
-
-                    ToolbarButton(
-                        text = "🧹",
-                        onClick = {
-                            try {
-                                webViewRef?.apply {
-                                    stopLoading()
-                                    clearHistory()
-                                    clearCache(true)
-                                    clearFormData()
-                                }
-                                CookieManager.getInstance().removeAllCookies(null)
-                                CookieManager.getInstance().flush()
-                                WebStorage.getInstance().deleteAllData()
-                            } catch (_: Exception) {}
-                            allowedSslHosts.clear()
-                            detectedStreams.clear()
-                            showSideStreamPrompt = false
-                            hasLoadedAnyPage = false
-                            isCursorMode = false
-                            currentUrl = ""
-                            currentTitle = "Dizdar Browser"
-                            addressText = ""
-                            addressEditTextRef?.setText("")
-                            Toast.makeText(context, "Geçmiş, çerezler ve önbellek tamamen temizlendi.", Toast.LENGTH_LONG).show()
-                        }
-                    )
-
-                    ToolbarButton(text = "✕", onClick = onCloseBrowser)
-                }
-            }
-
-            // Loading / Download Progress
             if (loadProgress in 1..99) {
                 LinearProgressIndicator(
                     progress = { loadProgress / 100f },
@@ -673,572 +762,137 @@ private fun TvBrowserScreen(
                 }
             }
 
-            // Main Content Area
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .onSizeChanged { webAreaSize = it }
             ) {
-                // Lazy-mount WebView only once user actually navigates to a URL/search (instant startup!)
                 if (hasLoadedAnyPage) {
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                webViewRef = this
-                                isFocusable = false
-                                isFocusableInTouchMode = false
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.allowContentAccess = true
-                                settings.mediaPlaybackRequiresUserGesture = false
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                settings.setSupportMultipleWindows(false)
-                                CookieManager.getInstance().setAcceptCookie(true)
-                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                settings.userAgentString =
-                                    "Mozilla/5.0 (Linux; Android 12; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        loadProgress = newProgress
-                                    }
-
-                                    override fun onReceivedTitle(view: WebView?, title: String?) {
-                                        if (!title.isNullOrBlank()) currentTitle = title
-                                    }
-
-                                    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                                        if (view != null) {
-                                            customFullscreenView = view
-                                            customFullscreenCallback = callback
-                                            showSideStreamPrompt = false
-                                        }
-                                    }
-
-                                    override fun onHideCustomView() {
-                                        customFullscreenView = null
-                                        customFullscreenCallback = null
-                                    }
+                    BrowserWebContent(
+                        initialLoadUrl = currentUrl,
+                        isEnglish = isEnglish,
+                        isCursorMode = isCursorMode,
+                        cursorX = cursorX,
+                        cursorY = cursorY,
+                        currentUrlRef = currentUrlRef,
+                        currentTitleRef = currentTitleRef,
+                        onWebViewCreated = { webViewRef = it },
+                        onWebViewReleased = { released ->
+                            destroyWebViewSafely(released)
+                            if (webViewRef === released) webViewRef = null
+                        },
+                        onProgressChanged = { loadProgress = it },
+                        onTitleReceived = { currentTitle = it },
+                        onMainFrameUrlChanged = { url ->
+                            currentUrl = url
+                            addressText = url
+                            addressEditTextRef?.setText(url)
+                        },
+                        onMainFrameStarted = {
+                            detectedStreams.clear()
+                            showSideStreamPrompt = false
+                            dismissedSidePromptForUrl = ""
+                        },
+                        onStreamDetected = { stream ->
+                            if (detectedStreams.none { it.url == stream.url }) {
+                                if (detectedStreams.size >= StreamSniffer.MAX_DETECTED_STREAMS) {
+                                    detectedStreams.removeAt(detectedStreams.lastIndex)
                                 }
-
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldInterceptRequest(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): WebResourceResponse? {
-                                        val reqUrl = request?.url?.toString() ?: return null
-                                        if (StreamSniffer.isBlockedAdUrl(reqUrl)) {
-                                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                                        }
-                                        val streamType = StreamSniffer.classifyStreamUrl(reqUrl)
-                                        if (streamType != null) {
-                                            val ref = request.requestHeaders?.get("Referer") ?: currentUrl
-                                            post {
-                                                if (detectedStreams.none { it.url == reqUrl }) {
-                                                    detectedStreams.add(
-                                                        0,
-                                                        DetectedStream(
-                                                            url = reqUrl,
-                                                            type = streamType,
-                                                            referer = ref,
-                                                            title = currentTitle
-                                                        )
-                                                    )
-                                                    if (dismissedSidePromptForUrl != currentUrl &&
-                                                        activePlayerStream == null &&
-                                                        !showStreamsOverlay &&
-                                                        !showIptvOverlay &&
-                                                        customFullscreenView == null
-                                                    ) {
-                                                        showSideStreamPrompt = true
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        return super.shouldInterceptRequest(view, request)
-                                    }
-
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): Boolean {
-                                        val url = request?.url?.toString() ?: return false
-                                        if (StreamSniffer.isBlockedAdUrl(url)) return true
-                                        if (url.lowercase().substringBefore('?').endsWith(".apk")) {
-                                            startApkDownload(url, null, "application/vnd.android.package-archive")
-                                            return true
-                                        }
-                                        val streamType = StreamSniffer.classifyStreamUrl(url)
-                                        if (streamType == "IPTV (M3U)") {
-                                            pendingIptvUrl = url
-                                            showIptvOverlay = true
-                                            isCursorMode = false
-                                            return true
-                                        }
-                                        currentUrl = url
-                                        addressText = url
-                                        addressEditTextRef?.setText(url)
-                                        return false
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        if (!url.isNullOrBlank()) {
-                                            currentUrl = url
-                                            addressText = url
-                                            addressEditTextRef?.setText(url)
-                                        }
-                                    }
-
-                                    override fun onReceivedSslError(
-                                        view: WebView?,
-                                        handler: SslErrorHandler?,
-                                        error: SslError?
-                                    ) {
-                                        if (handler == null) return
-                                        val errUrl = error?.url ?: currentUrl
-                                        val host = runCatching { Uri.parse(errUrl).host?.lowercase() }.getOrNull() ?: ""
-                                        if (host.isNotBlank() && allowedSslHosts.contains(host)) {
-                                            handler.proceed()
-                                            return
-                                        }
-                                        post {
-                                            pendingSslError?.first?.cancel()
-                                            isCursorMode = false
-                                            pendingSslError = handler to errUrl
-                                        }
-                                    }
-
-                                    override fun onReceivedError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        error: WebResourceError?
-                                    ) {
-                                        super.onReceivedError(view, request, error)
-                                        if (request?.isForMainFrame == true) {
-                                            val desc = error?.description?.toString() ?: "Bağlantı hatası"
-                                            post {
-                                                Toast.makeText(context, "Sayfa yüklenemedi: $desc", Toast.LENGTH_LONG).show()
-                                            }
-                                        }
-                                    }
-                                }
-
-                                setDownloadListener { url, _, contentDisposition, mimeType, _ ->
-                                    startApkDownload(url, contentDisposition, mimeType)
-                                }
-
-                                if (currentUrl.isNotBlank()) {
-                                    loadUrl(currentUrl)
+                                detectedStreams.add(0, stream)
+                                if (dismissedSidePromptForUrl != currentUrl &&
+                                    activePlayerStream == null &&
+                                    !showStreamsOverlay &&
+                                    !showIptvOverlay &&
+                                    customFullscreenView == null
+                                ) {
+                                    showSideStreamPrompt = true
                                 }
                             }
                         },
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    if (isCursorMode) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            drawCircle(
-                                color = AccentCyan.copy(alpha = 0.25f),
-                                radius = 18.dp.toPx(),
-                                center = Offset(cursorX, cursorY)
-                            )
-                            drawCircle(
-                                color = Color.White,
-                                radius = 7.dp.toPx(),
-                                center = Offset(cursorX, cursorY)
-                            )
-                            drawCircle(
-                                color = AccentCyan,
-                                radius = 9.dp.toPx(),
-                                center = Offset(cursorX, cursorY),
-                                style = Stroke(width = 2.5.dp.toPx())
-                            )
+                        onOpenIptvUrl = { url ->
+                            pendingIptvUrl = url
+                            showIptvOverlay = true
+                            isCursorMode = false
+                        },
+                        onDownloadRequested = { url, disp, mime ->
+                            requestDownloadConfirmation(url, disp, mime, currentUrl)
+                        },
+                        onShowCustomView = { view, cb ->
+                            if (customFullscreenView != null && customFullscreenView !== view) {
+                                runCatching { customFullscreenCallback?.onCustomViewHidden() }
+                            }
+                            customFullscreenView = view
+                            customFullscreenCallback = cb
+                            showSideStreamPrompt = false
+                        },
+                        onHideCustomView = {
+                            customFullscreenView = null
+                            customFullscreenCallback = null
+                        },
+                        onSslBlocked = { errUrl ->
+                            isCursorMode = false
+                            pendingSslErrorUrl = errUrl
                         }
-                    }
+                    )
                 } else {
-                    // Clean empty start screen — no pre-populated sites!
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 48.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "DİZDAR BROWSER",
-                            color = AccentCyan,
-                            fontWeight = FontWeight.Black,
-                            style = MaterialTheme.typography.headlineMedium
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Yukarıdaki adres çubuğunda OK tuşuna basarak Google'da arama yapabilir veya site adresi yazabilirsiniz.",
-                            color = TextPrimary,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "• Bir sitedeyken ★ ile kendi yer imlerinize ekleyin   • Sayfadaki M3U8/MP4 videolar otomatik yakalanır   • MENU tuşuyla üst çubuğa dönün",
-                            color = TextSecondary,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
+                    BrowserStartScreen(isEnglish = isEnglish)
                 }
             }
         }
 
-        // User's Own Bookmarks Overlay (Empty until user adds their own!)
         if (showBookmarksOverlay) {
             BookmarksOverlay(
                 bookmarks = bookmarks,
+                isEnglish = isEnglish,
                 onOpenUrl = { url -> navigateTo(url) },
-                onDeleteBookmark = { bm ->
-                    val updated = bookmarks.filterNot { it.url == bm.url }
-                    bookmarks = updated
-                    BrowserPrefs.saveBookmarks(context, updated)
-                },
+                onRequestDeleteBookmark = { bm -> pendingDeleteBookmark = bm },
                 onDismiss = { showBookmarksOverlay = false }
             )
         }
 
-        // BrowseHere-style Automatic Side Prompt when a video/M3U stream is caught
         if (showSideStreamPrompt && detectedStreams.isNotEmpty() && activePlayerStream == null && !showStreamsOverlay) {
-            val latestStream = detectedStreams.first()
-            val playBtnFocus = remember { FocusRequester() }
-            LaunchedEffect(latestStream.url) {
-                delay(120)
-                try { playBtnFocus.requestFocus() } catch (_: Exception) {}
-            }
-
-            Surface(
+            SideStreamPromptCard(
+                latestStream = detectedStreams.first(),
+                totalCount = detectedStreams.size,
+                isEnglish = isEnglish,
+                onPlay = {
+                    showSideStreamPrompt = false
+                    activePlayerStream = detectedStreams.firstOrNull()
+                },
+                onContinuePage = {
+                    showSideStreamPrompt = false
+                    dismissedSidePromptForUrl = currentUrl
+                    activateCursorMode()
+                },
+                onShowAll = {
+                    showSideStreamPrompt = false
+                    showStreamsOverlay = true
+                },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = 16.dp)
-                    .width(290.dp)
-                    .wrapContentHeight(),
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xF2080B11),
-                border = BorderStroke(1.5.dp, AccentCyan)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "▶ VİDEO AKIŞI YAKALANDI",
-                        color = AccentCyan,
-                        fontWeight = FontWeight.Black,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Text(
-                        text = "${latestStream.type} • ${latestStream.title.ifBlank { "Yayın" }}",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "İsterseniz reklamsız tam ekran oynatıcıda açın, isterseniz sitedeki oynatıcıdan devam edin.",
-                        color = TextSecondary,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-
-                    OverlaySmallButton(
-                        text = "▶ Sadece Videoyu Oynat",
-                        highlight = true,
-                        modifier = Modifier.fillMaxWidth().focusRequester(playBtnFocus),
-                        onClick = {
-                            showSideStreamPrompt = false
-                            activePlayerStream = latestStream
-                        }
-                    )
-                    OverlaySmallButton(
-                        text = "🌐 Siteden Devam Et",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            showSideStreamPrompt = false
-                            dismissedSidePromptForUrl = currentUrl
-                            activateCursorMode()
-                        }
-                    )
-                    if (detectedStreams.size > 1) {
-                        OverlaySmallButton(
-                            text = "📋 Tüm Yayınlar (${detectedStreams.size})",
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                showSideStreamPrompt = false
-                                showStreamsOverlay = true
-                            }
-                        )
-                    }
-                }
-            }
+            )
         }
 
-        // WebView Native In-Page Fullscreen Video Support (Hybrid: D-pad Seek/Play + Double-OK Exit + Up/Down Virtual Mouse!)
         val fsView = customFullscreenView
         if (fsView != null) {
-            val fsFocusRequester = remember { FocusRequester() }
-            var fsSize by remember { mutableStateOf(IntSize(1920, 1080)) }
-            var fsCursorX by remember { mutableStateOf(960f) }
-            var fsCursorY by remember { mutableStateOf(540f) }
-            var showFsCursor by remember { mutableStateOf(false) }
-            var fsCursorActivityNonce by remember { mutableStateOf(0) }
-            var fsHudText by remember { mutableStateOf<String?>(null) }
-            var fsHudNonce by remember { mutableStateOf(0) }
-            var lastFsOkMs by remember { mutableStateOf(0L) }
-
-            fun formatFsSec(sec: Int): String {
-                val s = sec.coerceAtLeast(0)
-                val h = s / 3600
-                val m = (s % 3600) / 60
-                val r = s % 60
-                return if (h > 0) String.format("%d:%02d:%02d", h, m, r) else String.format("%02d:%02d", m, r)
-            }
-
-            fun sendFsVideoControl(action: String, fallbackKeyCode: Int? = null) {
-                val wv = webViewRef ?: return
-                val js = """
-                    (function(){
-                      function findVideos(doc){
-                        var list = [];
-                        try {
-                          var vs = doc.querySelectorAll('video');
-                          for (var i=0; i<vs.length; i++) list.push(vs[i]);
-                          var ifr = doc.querySelectorAll('iframe');
-                          for (var j=0; j<ifr.length; j++){
-                            try { if (ifr[j].contentDocument) list = list.concat(findVideos(ifr[j].contentDocument)); } catch(e){}
-                          }
-                        } catch(e){}
-                        return list;
-                      }
-                      var vids = findVideos(document);
-                      var v = null;
-                      for (var i=0; i<vids.length; i++){ if (!vids[i].paused || vids[i].readyState > 0) { v = vids[i]; break; } }
-                      if (!v && vids.length > 0) v = vids[0];
-                      if (!v) return "NONE";
-                      var act = "$action";
-                      if (act === "seek_fwd") {
-                        var dur = isFinite(v.duration) ? v.duration : (v.currentTime + 60);
-                        v.currentTime = Math.min(dur, v.currentTime + 10);
-                      } else if (act === "seek_back") {
-                        v.currentTime = Math.max(0, v.currentTime - 10);
-                      } else if (act === "toggle") {
-                        if (v.paused) { try { v.play(); } catch(e){} } else { try { v.pause(); } catch(e){} }
-                      }
-                      var cur = Math.floor(v.currentTime || 0);
-                      var total = isFinite(v.duration) ? Math.floor(v.duration) : 0;
-                      return "OK|" + (v.paused ? "1" : "0") + "|" + cur + "|" + total;
-                    })();
-                """.trimIndent()
-                wv.evaluateJavascript(js) { raw ->
-                    val cleaned = raw?.trim()?.removeSurrounding("\"") ?: "NONE"
-                    if (cleaned.startsWith("OK|")) {
-                        val parts = cleaned.split("|")
-                        val paused = parts.getOrNull(1) == "1"
-                        val cur = parts.getOrNull(2)?.toIntOrNull() ?: 0
-                        val total = parts.getOrNull(3)?.toIntOrNull() ?: 0
-                        val timeStr = if (total > 0) "${formatFsSec(cur)} / ${formatFsSec(total)}" else formatFsSec(cur)
-                        fsHudText = when (action) {
-                            "seek_fwd" -> "⏩ +10 sn  •  $timeStr"
-                            "seek_back" -> "⏪ -10 sn  •  $timeStr"
-                            else -> if (paused) "⏸ Duraklatıldı  •  $timeStr" else "▶ Oynatılıyor  •  $timeStr"
-                        }
-                        fsHudNonce++
-                    } else if (fallbackKeyCode != null) {
-                        try {
-                            fsView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, fallbackKeyCode))
-                            fsView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, fallbackKeyCode))
-                        } catch (_: Exception) {}
-                        fsHudText = when (action) {
-                            "seek_fwd" -> "⏩ +10 sn"
-                            "seek_back" -> "⏪ -10 sn"
-                            else -> "⏯ Oynat / Duraklat"
-                        }
-                        fsHudNonce++
-                    }
+            BrowserFullscreenVideoOverlay(
+                fsView = fsView,
+                webView = webViewRef,
+                isEnglish = isEnglish,
+                onExitFullscreen = {
+                    customFullscreenCallback?.onCustomViewHidden()
+                    customFullscreenView = null
+                    customFullscreenCallback = null
                 }
-            }
-
-            LaunchedEffect(fsView) {
-                fsHudText = "◀ -10s  •  OK Oynat/Duraklat  •  Çift OK: Çık  •  ▲▼: Fare İmleci"
-                fsHudNonce++
-                delay(100)
-                runCatching { fsFocusRequester.requestFocus() }
-            }
-            LaunchedEffect(fsHudNonce) {
-                if (fsHudText != null) {
-                    delay(2500L)
-                    fsHudText = null
-                }
-            }
-            LaunchedEffect(fsCursorActivityNonce) {
-                if (fsCursorActivityNonce > 0) {
-                    showFsCursor = true
-                    delay(4000L)
-                    showFsCursor = false
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .onSizeChanged {
-                        fsSize = it
-                        if (fsCursorX > it.width || fsCursorY > it.height) {
-                            fsCursorX = (it.width / 2f).coerceAtLeast(10f)
-                            fsCursorY = (it.height / 2f).coerceAtLeast(10f)
-                        }
-                    }
-                    .focusRequester(fsFocusRequester)
-                    .focusable()
-                    .onPreviewKeyEvent { ev ->
-                        val native = ev.nativeKeyEvent
-                        if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                        val step = if (native.repeatCount > 3) 44f else 24f
-                        val maxX = (fsSize.width - 12).coerceAtLeast(100).toFloat()
-                        val maxY = (fsSize.height - 12).coerceAtLeast(100).toFloat()
-
-                        fun sendHoverMove() {
-                            try {
-                                val now = SystemClock.uptimeMillis()
-                                val hover = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, fsCursorX, fsCursorY, 0)
-                                fsView.dispatchGenericMotionEvent(hover)
-                                hover.recycle()
-                            } catch (_: Exception) {}
-                        }
-
-                        when (native.keyCode) {
-                            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                if (showFsCursor) {
-                                    fsCursorX = (fsCursorX - step).coerceIn(8f, maxX)
-                                    fsCursorActivityNonce++
-                                    sendHoverMove()
-                                } else {
-                                    sendFsVideoControl("seek_back", KeyEvent.KEYCODE_DPAD_LEFT)
-                                }
-                                true
-                            }
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                if (showFsCursor) {
-                                    fsCursorX = (fsCursorX + step).coerceIn(8f, maxX)
-                                    fsCursorActivityNonce++
-                                    sendHoverMove()
-                                } else {
-                                    sendFsVideoControl("seek_fwd", KeyEvent.KEYCODE_DPAD_RIGHT)
-                                }
-                                true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                                sendFsVideoControl("seek_back", KeyEvent.KEYCODE_DPAD_LEFT)
-                                true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                                sendFsVideoControl("seek_fwd", KeyEvent.KEYCODE_DPAD_RIGHT)
-                                true
-                            }
-                            KeyEvent.KEYCODE_DPAD_UP -> {
-                                if (showFsCursor) {
-                                    fsCursorY = (fsCursorY - step).coerceIn(8f, maxY)
-                                }
-                                fsCursorActivityNonce++
-                                sendHoverMove()
-                                true
-                            }
-                            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                if (showFsCursor) {
-                                    fsCursorY = (fsCursorY + step).coerceIn(8f, maxY)
-                                }
-                                fsCursorActivityNonce++
-                                sendHoverMove()
-                                true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
-                                sendFsVideoControl("toggle", KeyEvent.KEYCODE_SPACE)
-                                true
-                            }
-                            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                                val clickNow = SystemClock.uptimeMillis()
-                                val isDoubleOk = (clickNow - lastFsOkMs) in 60L..380L
-                                lastFsOkMs = clickNow
-                                if (isDoubleOk) {
-                                    // Double-OK exits fullscreen just like mouse double-click
-                                    customFullscreenCallback?.onCustomViewHidden()
-                                    customFullscreenView = null
-                                    customFullscreenCallback = null
-                                } else if (showFsCursor) {
-                                    fsCursorActivityNonce++
-                                    try {
-                                        val down = MotionEvent.obtain(clickNow, clickNow, MotionEvent.ACTION_DOWN, fsCursorX, fsCursorY, 0)
-                                        val up = MotionEvent.obtain(clickNow, clickNow + 40, MotionEvent.ACTION_UP, fsCursorX, fsCursorY, 0)
-                                        fsView.dispatchTouchEvent(down)
-                                        fsView.dispatchTouchEvent(up)
-                                        down.recycle()
-                                        up.recycle()
-                                    } catch (_: Exception) {}
-                                } else {
-                                    sendFsVideoControl("toggle", KeyEvent.KEYCODE_SPACE)
-                                }
-                                true
-                            }
-                            else -> false
-                        }
-                    }
-            ) {
-                AndroidView(
-                    factory = { fsView },
-                    modifier = Modifier.fillMaxSize()
-                )
-                val hud = fsHudText
-                if (hud != null) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 28.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xCC060A14),
-                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.7f))
-                    ) {
-                        Text(
-                            text = hud,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-                if (showFsCursor) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawCircle(
-                            color = Color(0x5500E5FF),
-                            radius = 18f,
-                            center = Offset(fsCursorX, fsCursorY)
-                        )
-                        drawCircle(
-                            color = Color.White,
-                            radius = 9f,
-                            center = Offset(fsCursorX, fsCursorY)
-                        )
-                        drawCircle(
-                            color = AccentCyan,
-                            radius = 9f,
-                            center = Offset(fsCursorX, fsCursorY),
-                            style = Stroke(width = 3f)
-                        )
-                    }
-                }
-            }
+            )
         }
 
         if (showStreamsOverlay) {
             DetectedStreamsOverlay(
                 streams = detectedStreams.toList(),
+                isEnglish = isEnglish,
                 onPlayStream = { stream ->
                     showStreamsOverlay = false
                     activePlayerStream = stream
@@ -1255,6 +909,7 @@ private fun TvBrowserScreen(
         if (showIptvOverlay) {
             IptvPanelOverlay(
                 initialM3uUrl = pendingIptvUrl,
+                isEnglish = isEnglish,
                 onPlayChannel = { ch ->
                     showIptvOverlay = false
                     pendingIptvUrl = null
@@ -1267,74 +922,77 @@ private fun TvBrowserScreen(
             )
         }
 
-        val sslPrompt = pendingSslError
-        if (sslPrompt != null) {
-            androidx.compose.ui.window.Dialog(
-                onDismissRequest = {
-                    sslPrompt.first.cancel()
-                    pendingSslError = null
-                    activateCursorMode()
+        val apkReq = pendingApkDownload
+        if (apkReq != null) {
+            ConfirmActionDialog(
+                title = if (isEnglish) "Confirm File Download" else "Dosya İndirme Onayı",
+                message = if (isEnglish) {
+                    "Download \"${apkReq.fileName}\" from:\n${apkReq.url}\n\nOnly download APK files from sources you trust."
+                } else {
+                    "\"${apkReq.fileName}\" dosyasını indirmek istiyor musunuz?\n${apkReq.url}\n\nYalnızca güvendiğiniz kaynaklardan APK indirin."
+                },
+                confirmText = if (isEnglish) "Download" else "İndir",
+                cancelText = if (isEnglish) "Cancel" else "İptal",
+                destructive = false,
+                onConfirm = {
+                    pendingApkDownload = null
+                    executeConfirmedDownload(apkReq)
+                },
+                onDismiss = { pendingApkDownload = null }
+            )
+        }
+
+        val sslUrl = pendingSslErrorUrl
+        if (sslUrl != null) {
+            SslWarningDialog(
+                blockedUrl = sslUrl,
+                isEnglish = isEnglish,
+                onDismiss = {
+                    pendingSslErrorUrl = null
+                    if (hasLoadedAnyPage) activateCursorMode()
                 }
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xF5080B11),
-                    border = BorderStroke(1.5.dp, Color(0xFFFFAB40)),
-                    modifier = Modifier.width(420.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(22.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "⚠ SSL Sertifika Uyarısı",
-                            color = Color(0xFFFFAB40),
-                            fontWeight = FontWeight.Black,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Bu sitenin güvenlik sertifikası cihaz tarafından doğrulanamadı (eski Android kök sertifikası, geçersiz sertifika veya ISP erişim yönlendirmesi olabilir).",
-                            color = TextPrimary,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
-                            text = sslPrompt.second,
-                            color = TextSecondary,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                ToolbarButton(
-                                    text = "← Geri Dön (Güvenli)",
-                                    highlight = true,
-                                    onClick = {
-                                        sslPrompt.first.cancel()
-                                        pendingSslError = null
-                                        activateCursorMode()
-                                    }
-                                )
-                            }
-                            Box(modifier = Modifier.weight(1f)) {
-                                ToolbarButton(
-                                    text = "⚠ Yine de Devam Et",
-                                    onClick = {
-                                        val host = runCatching { Uri.parse(sslPrompt.second).host?.lowercase() }.getOrNull()
-                                        if (!host.isNullOrBlank()) allowedSslHosts.add(host)
-                                        sslPrompt.first.proceed()
-                                        pendingSslError = null
-                                        activateCursorMode()
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            )
+        }
+
+        if (showClearConfirm) {
+            ConfirmActionDialog(
+                title = if (isEnglish) "Clear Browser Data?" else "Tarayıcı Verileri Temizlensin mi?",
+                message = if (isEnglish) {
+                    "This will permanently delete your browsing history, cookies, site logins, and cache."
+                } else {
+                    "Geçmiş, çerezler, açık oturumlar ve önbellek tamamen silinecek."
+                },
+                confirmText = if (isEnglish) "Clear All" else "Temizle",
+                cancelText = if (isEnglish) "Cancel" else "İptal",
+                destructive = true,
+                onConfirm = {
+                    showClearConfirm = false
+                    performFullWipe()
+                },
+                onDismiss = { showClearConfirm = false }
+            )
+        }
+
+        val bmToDelete = pendingDeleteBookmark
+        if (bmToDelete != null) {
+            ConfirmActionDialog(
+                title = if (isEnglish) "Delete Bookmark?" else "Yer İmi Silinsin mi?",
+                message = if (isEnglish) {
+                    "Remove \"${bmToDelete.title}\" from your bookmarks?"
+                } else {
+                    "\"${bmToDelete.title}\" yer imlerinizden silinsin mi?"
+                },
+                confirmText = if (isEnglish) "Delete" else "Sil",
+                cancelText = if (isEnglish) "Cancel" else "İptal",
+                destructive = true,
+                onConfirm = {
+                    val updated = bookmarks.filterNot { it.url.equals(bmToDelete.url, ignoreCase = true) }
+                    bookmarks = updated
+                    BrowserPrefs.saveBookmarks(context, updated)
+                    pendingDeleteBookmark = null
+                },
+                onDismiss = { pendingDeleteBookmark = null }
+            )
         }
 
         val streamToPlay = activePlayerStream
@@ -1343,6 +1001,7 @@ private fun TvBrowserScreen(
                 streamUrl = streamToPlay.url,
                 title = streamToPlay.title.ifBlank { streamToPlay.type },
                 referer = streamToPlay.referer,
+                isEnglish = isEnglish,
                 onClose = {
                     activePlayerStream = null
                     activateCursorMode()
@@ -1353,29 +1012,900 @@ private fun TvBrowserScreen(
 }
 
 @Composable
-private fun BookmarksOverlay(
-    bookmarks: List<BookmarkItem>,
-    onOpenUrl: (String) -> Unit,
-    onDeleteBookmark: (BookmarkItem) -> Unit,
-    onDismiss: () -> Unit
+private fun BrowserTopToolbar(
+    isEnglish: Boolean,
+    isCursorMode: Boolean,
+    hasLoadedAnyPage: Boolean,
+    isCurrentBookmarked: Boolean,
+    bookmarksCount: Int,
+    detectedStreamsCount: Int,
+    addressBarFocus: FocusRequester,
+    onEditTextCreated: (EditText) -> Unit,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onReload: () -> Unit,
+    onHome: () -> Unit,
+    onToggleCursor: () -> Unit,
+    onAddressChanged: (String) -> Unit,
+    onNavigate: (String) -> Unit,
+    onClearAddress: () -> Unit,
+    onGoClick: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+    onOpenStreams: () -> Unit,
+    onOpenIptv: () -> Unit,
+    onRequestWipe: () -> Unit,
+    onClose: () -> Unit,
+    onActivateCursor: () -> Unit
 ) {
-    val closeFocus = remember { FocusRequester() }
-    BackHandler(enabled = true) { onDismiss() }
-    LaunchedEffect(Unit) {
+    Surface(
+        color = Color(0xF5080B11),
+        border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isWideTv = maxWidth >= 900.dp
+            val rowMod = if (isWideTv) {
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            }
+            Row(
+                modifier = rowMod,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isWideTv) 4.dp else 6.dp)
+            ) {
+            ToolbarButton(
+                text = "←",
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Back" else "Geri",
+                onClick = onBack
+            )
+            ToolbarButton(
+                text = "→",
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Forward" else "İleri",
+                onClick = onForward
+            )
+            ToolbarButton(
+                text = "↻",
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Reload" else "Yenile",
+                onClick = onReload
+            )
+            ToolbarButton(
+                text = "⌂",
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Home" else "Ana Sayfa",
+                onClick = onHome
+            )
+
+            AndroidView(
+                factory = { ctx ->
+                    EditText(ctx).apply {
+                        onEditTextCreated(this)
+                        hint = if (isEnglish) {
+                            "Search Google or enter URL (e.g. youtube.com)..."
+                        } else {
+                            "Google'da ara veya site adresi yaz (örn: youtube.com)..."
+                        }
+                        setHintTextColor(0xFF94A3B8.toInt())
+                        setTextColor(0xFFFFFFFF.toInt())
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                        setSingleLine(true)
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(20, 10, 20, 10)
+                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                        imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+
+                        val bgNormal = GradientDrawable().apply {
+                            setColor(0xFF141B29.toInt())
+                            cornerRadius = 18f
+                            setStroke(2, 0x44FFFFFF)
+                        }
+                        val bgFocused = GradientDrawable().apply {
+                            setColor(0xFF1A2438.toInt())
+                            cornerRadius = 18f
+                            setStroke(4, 0xFF00E5FF.toInt())
+                        }
+                        background = bgNormal
+
+                        setOnFocusChangeListener { _, hasFocus ->
+                            background = if (hasFocus) bgFocused else bgNormal
+                        }
+
+                        setOnClickListener {
+                            requestFocus()
+                            selectAll()
+                            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                            imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                        }
+
+                        setOnEditorActionListener { v, actionId, event ->
+                            if (actionId == EditorInfo.IME_ACTION_GO ||
+                                actionId == EditorInfo.IME_ACTION_SEARCH ||
+                                actionId == EditorInfo.IME_ACTION_DONE ||
+                                (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+                            ) {
+                                val q = v.text?.toString() ?: ""
+                                onAddressChanged(q)
+                                onNavigate(q)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+
+                        setOnKeyListener { v, keyCode, event ->
+                            if (event.action == KeyEvent.ACTION_DOWN) {
+                                when (keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_CENTER -> {
+                                        (v as? EditText)?.selectAll()
+                                        val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                                        imm?.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                        val q = (v as EditText).text?.toString() ?: ""
+                                        onAddressChanged(q)
+                                        onNavigate(q)
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        if (hasLoadedAnyPage) {
+                                            onActivateCursor()
+                                            true
+                                        } else false
+                                    }
+                                    else -> false
+                                }
+                            } else false
+                        }
+                    }
+                },
+                modifier = (if (isWideTv) Modifier.weight(1f).widthIn(min = 160.dp) else Modifier.width(220.dp))
+                    .height(42.dp)
+                    .focusRequester(addressBarFocus)
+            )
+
+            ToolbarButton(
+                text = "⌫",
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Clear address" else "Adresi temizle",
+                onClick = onClearAddress
+            )
+            ToolbarButton(
+                text = if (isEnglish) "Go" else "Git",
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Search or go to URL" else "Ara veya adrese git",
+                highlight = true,
+                onClick = onGoClick
+            )
+            if (hasLoadedAnyPage) {
+                ToolbarButton(
+                    text = if (isWideTv) {
+                        if (isCursorMode) (if (isEnglish) "⊕ ON" else "⊕ AÇIK") else "⊕"
+                    } else {
+                        if (isCursorMode) (if (isEnglish) "Cursor: ON" else "İmleç: AÇIK") else (if (isEnglish) "Cursor" else "İmleç")
+                    },
+                    compact = isWideTv,
+                    contentDesc = if (isEnglish) "Toggle virtual cursor mode" else "Sanal imleç modunu değiştir",
+                    highlight = isCursorMode,
+                    onClick = onToggleCursor
+                )
+            }
+            if (detectedStreamsCount > 0) {
+                ToolbarButton(
+                    text = if (isWideTv) "▶ $detectedStreamsCount" else (if (isEnglish) "Streams ($detectedStreamsCount)" else "Yayın ($detectedStreamsCount)"),
+                    compact = isWideTv,
+                    contentDesc = if (isEnglish) "Open detected video streams" else "Yakalanan video yayınlarını aç",
+                    highlight = true,
+                    onClick = onOpenStreams
+                )
+            }
+            ToolbarButton(
+                text = if (isCurrentBookmarked) "★" else "☆",
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Toggle bookmark" else "Yer imi ekle veya kaldır",
+                highlight = isCurrentBookmarked,
+                onClick = onToggleBookmark
+            )
+            ToolbarButton(
+                text = if (isWideTv) {
+                    if (isEnglish) "Marks ($bookmarksCount)" else "İmler ($bookmarksCount)"
+                } else {
+                    if (isEnglish) "Bookmarks ($bookmarksCount)" else "Yer İmleri ($bookmarksCount)"
+                },
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Open bookmarks" else "Yer imlerini aç",
+                onClick = onOpenBookmarks
+            )
+            ToolbarButton(
+                text = "IPTV",
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Open IPTV M3U player" else "IPTV M3U oynatıcıyı aç",
+                onClick = onOpenIptv
+            )
+            ToolbarButton(
+                text = if (isEnglish) "Clear" else "Temizle",
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Clear browsing data" else "Tarayıcı verilerini temizle",
+                onClick = onRequestWipe
+            )
+            ToolbarButton(
+                text = "✕",
+                compact = isWideTv,
+                contentDesc = if (isEnglish) "Close browser" else "Tarayıcıyı kapat",
+                onClick = onClose
+            )
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun BrowserWebContent(
+    initialLoadUrl: String,
+    isEnglish: Boolean,
+    isCursorMode: Boolean,
+    cursorX: Float,
+    cursorY: Float,
+    currentUrlRef: AtomicReference<String>,
+    currentTitleRef: AtomicReference<String>,
+    onWebViewCreated: (WebView) -> Unit,
+    onWebViewReleased: (WebView) -> Unit,
+    onProgressChanged: (Int) -> Unit,
+    onTitleReceived: (String) -> Unit,
+    onMainFrameUrlChanged: (String) -> Unit,
+    onMainFrameStarted: () -> Unit,
+    onStreamDetected: (DetectedStream) -> Unit,
+    onOpenIptvUrl: (String) -> Unit,
+    onDownloadRequested: (String, String?, String?) -> Unit,
+    onShowCustomView: (View, WebChromeClient.CustomViewCallback?) -> Unit,
+    onHideCustomView: () -> Unit,
+    onSslBlocked: (String) -> Unit
+) {
+    val context = LocalContext.current
+
+    AndroidView(
+        factory = { ctx ->
+            WebView(ctx).apply {
+                onWebViewCreated(this)
+                isFocusable = !isCursorMode
+                isFocusableInTouchMode = !isCursorMode
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.mediaPlaybackRequiresUserGesture = false
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.setSupportMultipleWindows(false)
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                settings.userAgentString =
+                    "Mozilla/5.0 (Linux; Android 12; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+                webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        onProgressChanged(newProgress)
+                    }
+
+                    override fun onReceivedTitle(view: WebView?, title: String?) {
+                        if (!title.isNullOrBlank()) onTitleReceived(title)
+                    }
+
+                    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                        if (view != null) onShowCustomView(view, callback)
+                    }
+
+                    override fun onHideCustomView() {
+                        onHideCustomView()
+                    }
+                }
+
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val reqUrl = request?.url?.toString() ?: return null
+                        if (StreamSniffer.isBlockedAdUrl(reqUrl)) {
+                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+                        val streamType = StreamSniffer.classifyStreamUrl(reqUrl)
+                        if (streamType != null) {
+                            val ref = request.requestHeaders?.get("Referer") ?: currentUrlRef.get()
+                            val capturedTitle = currentTitleRef.get()
+                            post {
+                                onStreamDetected(
+                                    DetectedStream(
+                                        url = reqUrl,
+                                        type = streamType,
+                                        referer = ref,
+                                        title = capturedTitle
+                                    )
+                                )
+                            }
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val url = request?.url?.toString() ?: return true
+                        // Block dangerous non-http(s) schemes (file://, content://, javascript:, intent://, etc.)
+                        if (!StreamSniffer.isSafeHttpUrl(url)) return true
+                        if (StreamSniffer.isBlockedAdUrl(url)) return true
+                        if (url.lowercase(Locale.US).substringBefore('?').endsWith(".apk")) {
+                            post { onDownloadRequested(url, null, "application/vnd.android.package-archive") }
+                            return true
+                        }
+                        val streamType = StreamSniffer.classifyStreamUrl(url)
+                        if (streamType == "IPTV (M3U)") {
+                            post { onOpenIptvUrl(url) }
+                            return true
+                        }
+                        if (request.isForMainFrame) {
+                            post { onMainFrameUrlChanged(url) }
+                        }
+                        return false
+                    }
+
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        if (!url.isNullOrBlank() && StreamSniffer.isSafeHttpUrl(url)) {
+                            onMainFrameStarted()
+                            onMainFrameUrlChanged(url)
+                        }
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        if (!url.isNullOrBlank() && StreamSniffer.isSafeHttpUrl(url)) {
+                            onMainFrameUrlChanged(url)
+                        }
+                    }
+
+                    override fun onReceivedSslError(
+                        view: WebView?,
+                        handler: SslErrorHandler?,
+                        error: SslError?
+                    ) {
+                        // Security: never silently bypass SSL errors or persist host-wide allowlists
+                        handler?.cancel()
+                        val errUrl = error?.url ?: currentUrlRef.get()
+                        post { onSslBlocked(errUrl) }
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        super.onReceivedError(view, request, error)
+                        if (request?.isForMainFrame == true) {
+                            val desc = error?.description?.toString()
+                                ?: if (isEnglish) "Connection error" else "Bağlantı hatası"
+                            post {
+                                Toast.makeText(
+                                    context,
+                                    if (isEnglish) "Failed to load page: $desc" else "Sayfa yüklenemedi: $desc",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                }
+
+                setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+                    if (StreamSniffer.isSafeHttpUrl(url)) {
+                        onDownloadRequested(url, contentDisposition, mimeType)
+                    }
+                }
+
+                if (initialLoadUrl.isNotBlank() && StreamSniffer.isSafeHttpUrl(initialLoadUrl)) {
+                    loadUrl(initialLoadUrl)
+                }
+            }
+        },
+        onRelease = { released ->
+            onWebViewReleased(released)
+        },
+        modifier = Modifier.fillMaxSize()
+    )
+
+    if (isCursorMode) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                color = AccentCyan.copy(alpha = 0.25f),
+                radius = 18.dp.toPx(),
+                center = Offset(cursorX, cursorY)
+            )
+            drawCircle(
+                color = Color.White,
+                radius = 7.dp.toPx(),
+                center = Offset(cursorX, cursorY)
+            )
+            drawCircle(
+                color = AccentCyan,
+                radius = 9.dp.toPx(),
+                center = Offset(cursorX, cursorY),
+                style = Stroke(width = 2.5.dp.toPx())
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrowserStartScreen(isEnglish: Boolean) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 48.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "DİZDAR BROWSER",
+            color = AccentCyan,
+            fontWeight = FontWeight.Black,
+            style = MaterialTheme.typography.headlineMedium
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = if (isEnglish)
+                "Press OK on the address bar above to search Google or enter a website URL."
+            else
+                "Yukarıdaki adres çubuğunda OK tuşuna basarak Google'da arama yapabilir veya site adresi yazabilirsiniz.",
+            color = TextPrimary,
+            style = MaterialTheme.typography.bodyLarge
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = if (isEnglish)
+                "• Press ★ to save bookmarks   • M3U8/MP4 streams are detected automatically   • Press MENU to return to toolbar"
+            else
+                "• Bir sitedeyken ★ ile kendi yer imlerinize ekleyin   • Sayfadaki M3U8/MP4 videolar otomatik yakalanır   • MENU tuşuyla üst çubuğa dönün",
+            color = TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
+@Composable
+private fun SideStreamPromptCard(
+    latestStream: DetectedStream,
+    totalCount: Int,
+    isEnglish: Boolean,
+    onPlay: () -> Unit,
+    onContinuePage: () -> Unit,
+    onShowAll: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val playBtnFocus = remember { FocusRequester() }
+    LaunchedEffect(latestStream.url) {
+        delay(120)
+        runCatching { playBtnFocus.requestFocus() }
+    }
+
+    Surface(
+        modifier = modifier
+            .width(300.dp)
+            .wrapContentHeight(),
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xF2080B11),
+        border = BorderStroke(1.5.dp, AccentCyan)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = if (isEnglish) "VIDEO STREAM DETECTED" else "VİDEO AKIŞI YAKALANDI",
+                color = AccentCyan,
+                fontWeight = FontWeight.Black,
+                style = MaterialTheme.typography.labelLarge
+            )
+            Text(
+                text = "${latestStream.type} • ${latestStream.title.ifBlank { if (isEnglish) "Stream" else "Yayın" }}",
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (isEnglish)
+                    "Open in the ad-free built-in fullscreen player, or continue using the webpage player."
+                else
+                    "İsterseniz reklamsız tam ekran oynatıcıda açın, isterseniz sitedeki oynatıcıdan devam edin.",
+                color = TextSecondary,
+                style = MaterialTheme.typography.labelSmall
+            )
+
+            OverlaySmallButton(
+                text = if (isEnglish) "Play Video Only" else "Sadece Videoyu Oynat",
+                highlight = true,
+                modifier = Modifier.fillMaxWidth().focusRequester(playBtnFocus),
+                onClick = onPlay
+            )
+            OverlaySmallButton(
+                text = if (isEnglish) "Continue on Page" else "Siteden Devam Et",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onContinuePage
+            )
+            if (totalCount > 1) {
+                OverlaySmallButton(
+                    text = if (isEnglish) "All Streams ($totalCount)" else "Tüm Yayınlar ($totalCount)",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onShowAll
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserFullscreenVideoOverlay(
+    fsView: View,
+    webView: WebView?,
+    isEnglish: Boolean,
+    onExitFullscreen: () -> Unit
+) {
+    val density = LocalDensity.current.density.coerceAtLeast(1f)
+    val fsFocusRequester = remember { FocusRequester() }
+    var fsSize by remember { mutableStateOf(IntSize(1920, 1080)) }
+    var fsCursorX by remember { mutableStateOf(960f) }
+    var fsCursorY by remember { mutableStateOf(540f) }
+    var showFsCursor by remember { mutableStateOf(false) }
+    var fsCursorActivityNonce by remember { mutableStateOf(0) }
+    var fsHudText by remember { mutableStateOf<String?>(null) }
+    var fsHudNonce by remember { mutableStateOf(0) }
+    var lastFsOkMs by remember { mutableStateOf(0L) }
+
+    fun formatFsSec(sec: Int): String {
+        val s = sec.coerceAtLeast(0)
+        val h = s / 3600
+        val m = (s % 3600) / 60
+        val r = s % 60
+        return if (h > 0) String.format("%d:%02d:%02d", h, m, r) else String.format("%02d:%02d", m, r)
+    }
+
+    fun sendFsVideoControl(action: String, fallbackKeyCode: Int? = null) {
+        val wv = webView ?: return
+        val js = """
+            (function(){
+              function findVideos(doc){
+                var list = [];
+                try {
+                  var vs = doc.querySelectorAll('video');
+                  for (var i=0; i<vs.length; i++) list.push(vs[i]);
+                  var ifr = doc.querySelectorAll('iframe');
+                  for (var j=0; j<ifr.length; j++){
+                    try { if (ifr[j].contentDocument) list = list.concat(findVideos(ifr[j].contentDocument)); } catch(e){}
+                  }
+                } catch(e){}
+                return list;
+              }
+              var vids = findVideos(document);
+              var v = null;
+              for (var i=0; i<vids.length; i++){ if (!vids[i].paused || vids[i].readyState > 0) { v = vids[i]; break; } }
+              if (!v && vids.length > 0) v = vids[0];
+              if (!v) return "NONE";
+              var act = "$action";
+              if (act === "seek_fwd") {
+                var dur = isFinite(v.duration) ? v.duration : (v.currentTime + 60);
+                v.currentTime = Math.min(dur, v.currentTime + 10);
+              } else if (act === "seek_back") {
+                v.currentTime = Math.max(0, v.currentTime - 10);
+              } else if (act === "toggle") {
+                if (v.paused) { try { v.play(); } catch(e){} } else { try { v.pause(); } catch(e){} }
+              }
+              var cur = Math.floor(v.currentTime || 0);
+              var total = isFinite(v.duration) ? Math.floor(v.duration) : 0;
+              return "OK|" + (v.paused ? "1" : "0") + "|" + cur + "|" + total;
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js) { raw ->
+            val cleaned = raw?.trim()?.removeSurrounding("\"") ?: "NONE"
+            if (cleaned.startsWith("OK|")) {
+                val parts = cleaned.split("|")
+                val paused = parts.getOrNull(1) == "1"
+                val cur = parts.getOrNull(2)?.toIntOrNull() ?: 0
+                val total = parts.getOrNull(3)?.toIntOrNull() ?: 0
+                val timeStr = if (total > 0) "${formatFsSec(cur)} / ${formatFsSec(total)}" else formatFsSec(cur)
+                fsHudText = when (action) {
+                    "seek_fwd" -> "+10s • $timeStr"
+                    "seek_back" -> "-10s • $timeStr"
+                    else -> if (paused) {
+                        if (isEnglish) "Paused • $timeStr" else "Duraklatıldı • $timeStr"
+                    } else {
+                        if (isEnglish) "Playing • $timeStr" else "Oynatılıyor • $timeStr"
+                    }
+                }
+                fsHudNonce++
+            } else if (fallbackKeyCode != null) {
+                runCatching {
+                    fsView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, fallbackKeyCode))
+                    fsView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, fallbackKeyCode))
+                }
+                fsHudText = when (action) {
+                    "seek_fwd" -> "+10s"
+                    "seek_back" -> "-10s"
+                    else -> if (isEnglish) "Play / Pause" else "Oynat / Duraklat"
+                }
+                fsHudNonce++
+            }
+        }
+    }
+
+    LaunchedEffect(fsView) {
+        fsHudText = if (isEnglish)
+            "Left/Right: Seek ±10s  •  OK: Play/Pause  •  Double OK: Exit  •  Up/Down: Cursor"
+        else
+            "Sol/Sağ: ±10s  •  OK: Oynat/Duraklat  •  Çift OK: Çık  •  Yukarı/Aşağı: İmleç"
+        fsHudNonce++
         delay(100)
-        try { closeFocus.requestFocus() } catch (_: Exception) {}
+        runCatching { fsFocusRequester.requestFocus() }
+    }
+    LaunchedEffect(fsHudNonce) {
+        if (fsHudText != null) {
+            delay(2500L)
+            fsHudText = null
+        }
+    }
+    LaunchedEffect(fsCursorActivityNonce) {
+        if (fsCursorActivityNonce > 0) {
+            showFsCursor = true
+            delay(4000L)
+            showFsCursor = false
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xB3000000)),
+            .background(Color.Black)
+            .onSizeChanged {
+                fsSize = it
+                if (fsCursorX > it.width || fsCursorY > it.height) {
+                    fsCursorX = (it.width / 2f).coerceAtLeast(10f)
+                    fsCursorY = (it.height / 2f).coerceAtLeast(10f)
+                }
+            }
+            .focusRequester(fsFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                val native = ev.nativeKeyEvent
+                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                val step = (if (native.repeatCount > 3) 28f else 15f) * density
+                val pad = 8f * density
+                val maxX = (fsSize.width - pad).coerceAtLeast(100f)
+                val maxY = (fsSize.height - pad).coerceAtLeast(100f)
+
+                fun sendHoverMove() {
+                    runCatching {
+                        val now = SystemClock.uptimeMillis()
+                        val hover = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, fsCursorX, fsCursorY, 0)
+                        fsView.dispatchGenericMotionEvent(hover)
+                        hover.recycle()
+                    }
+                }
+
+                when (native.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (showFsCursor) {
+                            fsCursorX = (fsCursorX - step).coerceIn(pad, maxX)
+                            fsCursorActivityNonce++
+                            sendHoverMove()
+                        } else {
+                            sendFsVideoControl("seek_back", KeyEvent.KEYCODE_DPAD_LEFT)
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (showFsCursor) {
+                            fsCursorX = (fsCursorX + step).coerceIn(pad, maxX)
+                            fsCursorActivityNonce++
+                            sendHoverMove()
+                        } else {
+                            sendFsVideoControl("seek_fwd", KeyEvent.KEYCODE_DPAD_RIGHT)
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        sendFsVideoControl("seek_back", KeyEvent.KEYCODE_DPAD_LEFT)
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        sendFsVideoControl("seek_fwd", KeyEvent.KEYCODE_DPAD_RIGHT)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (showFsCursor) fsCursorY = (fsCursorY - step).coerceIn(pad, maxY)
+                        fsCursorActivityNonce++
+                        sendHoverMove()
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (showFsCursor) fsCursorY = (fsCursorY + step).coerceIn(pad, maxY)
+                        fsCursorActivityNonce++
+                        sendHoverMove()
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                        sendFsVideoControl("toggle", KeyEvent.KEYCODE_SPACE)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        val clickNow = SystemClock.uptimeMillis()
+                        val isDoubleOk = (clickNow - lastFsOkMs) in 60L..380L
+                        lastFsOkMs = clickNow
+                        if (isDoubleOk) {
+                            onExitFullscreen()
+                        } else if (showFsCursor) {
+                            fsCursorActivityNonce++
+                            runCatching {
+                                val down = MotionEvent.obtain(clickNow, clickNow, MotionEvent.ACTION_DOWN, fsCursorX, fsCursorY, 0)
+                                val up = MotionEvent.obtain(clickNow, clickNow + 40, MotionEvent.ACTION_UP, fsCursorX, fsCursorY, 0)
+                                fsView.dispatchTouchEvent(down)
+                                fsView.dispatchTouchEvent(up)
+                                down.recycle()
+                                up.recycle()
+                            }
+                        } else {
+                            sendFsVideoControl("toggle", KeyEvent.KEYCODE_SPACE)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+    ) {
+        key(fsView) {
+            AndroidView(
+                factory = { fsView },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        val hud = fsHudText
+        if (hud != null) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 28.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xCC060A14),
+                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.7f))
+            ) {
+                Text(
+                    text = hud,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+                )
+            }
+        }
+        if (showFsCursor) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    color = Color(0x5500E5FF),
+                    radius = 16.dp.toPx(),
+                    center = Offset(fsCursorX, fsCursorY)
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 7.dp.toPx(),
+                    center = Offset(fsCursorX, fsCursorY)
+                )
+                drawCircle(
+                    color = AccentCyan,
+                    radius = 9.dp.toPx(),
+                    center = Offset(fsCursorX, fsCursorY),
+                    style = Stroke(width = 2.5.dp.toPx())
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SslWarningDialog(
+    blockedUrl: String,
+    isEnglish: Boolean,
+    onDismiss: () -> Unit
+) {
+    val closeFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching { closeFocus.requestFocus() }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xF5080B11),
+            border = BorderStroke(1.5.dp, Color(0xFFFFAB40)),
+            modifier = Modifier.widthIn(min = 320.dp, max = 440.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = if (isEnglish) "Connection Not Secure (SSL Blocked)" else "Güvenli Olmayan Bağlantı Engellendi",
+                    color = Color(0xFFFFAB40),
+                    fontWeight = FontWeight.Black,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = if (isEnglish)
+                        "This site's SSL certificate could not be verified and the connection was cancelled for your security."
+                    else
+                        "Bu sitenin SSL güvenlik sertifikası doğrulanamadığı için bağlantı güvenliğiniz adına engellendi.",
+                    color = TextPrimary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    text = blockedUrl,
+                    color = TextSecondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                ToolbarButton(
+                    text = if (isEnglish) "Back to Safety" else "Geri Dön (Güvenli)",
+                    highlight = true,
+                    modifier = Modifier.fillMaxWidth().focusRequester(closeFocus),
+                    onClick = onDismiss
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookmarksOverlay(
+    bookmarks: List<BookmarkItem>,
+    isEnglish: Boolean,
+    onOpenUrl: (String) -> Unit,
+    onRequestDeleteBookmark: (BookmarkItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val closeFocus = remember { FocusRequester() }
+    val backdropInteraction = remember { MutableInteractionSource() }
+    val cardInteraction = remember { MutableInteractionSource() }
+    BackHandler(enabled = true) { onDismiss() }
+    LaunchedEffect(Unit) {
+        delay(100)
+        runCatching { closeFocus.requestFocus() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB3000000))
+            .safeDrawingPadding()
+            .clickable(interactionSource = backdropInteraction, indication = null) { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.72f)
-                .fillMaxHeight(0.72f),
+                .fillMaxWidth(0.75f)
+                .fillMaxHeight(0.75f)
+                .clickable(interactionSource = cardInteraction, indication = null) {},
             shape = RoundedCornerShape(16.dp),
             color = Color(0xF5080B11),
             border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.5f))
@@ -1387,13 +1917,13 @@ private fun BookmarksOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "YER İMLERİM (${bookmarks.size})",
+                        text = if (isEnglish) "MY BOOKMARKS (${bookmarks.size})" else "YER İMLERİM (${bookmarks.size})",
                         color = AccentCyan,
                         fontWeight = FontWeight.Black,
                         style = MaterialTheme.typography.titleMedium
                     )
                     OverlaySmallButton(
-                        text = "Kapat",
+                        text = if (isEnglish) "Close" else "Kapat",
                         onClick = onDismiss,
                         modifier = Modifier.focusRequester(closeFocus)
                     )
@@ -1404,7 +1934,10 @@ private fun BookmarksOverlay(
                 if (bookmarks.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
-                            text = "Henüz yer imi eklemediniz. Bir siteyi açtıktan sonra üst çubuktaki ☆ tuşuna basarak ekleyebilirsiniz.",
+                            text = if (isEnglish)
+                                "No bookmarks yet. Open a website and press ☆ on the top bar to save it."
+                            else
+                                "Henüz yer imi eklemediniz. Bir siteyi açtıktan sonra üst çubuktaki ☆ tuşuna basarak ekleyebilirsiniz.",
                             color = TextSecondary,
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -1414,11 +1947,11 @@ private fun BookmarksOverlay(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(bookmarks.size, key = { bookmarks[it].url }) { idx ->
+                        items(bookmarks.size, key = { idx -> "${idx}_${bookmarks[idx].url}" }) { idx ->
                             val bm = bookmarks[idx]
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = SearchBarBg,
+                                color = SurfaceGlass,
                                 border = BorderStroke(1.dp, Color(0x22FFFFFF)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1434,8 +1967,15 @@ private fun BookmarksOverlay(
                                         Text(bm.url, color = TextSecondary, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        OverlaySmallButton(text = "Aç", highlight = true, onClick = { onOpenUrl(bm.url) })
-                                        OverlaySmallButton(text = "Sil", onClick = { onDeleteBookmark(bm) })
+                                        OverlaySmallButton(
+                                            text = if (isEnglish) "Open" else "Aç",
+                                            highlight = true,
+                                            onClick = { onOpenUrl(bm.url) }
+                                        )
+                                        OverlaySmallButton(
+                                            text = if (isEnglish) "Delete" else "Sil",
+                                            onClick = { onRequestDeleteBookmark(bm) }
+                                        )
                                     }
                                 }
                             }
@@ -1452,22 +1992,29 @@ private fun ToolbarButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    highlight: Boolean = false
+    highlight: Boolean = false,
+    compact: Boolean = false,
+    contentDesc: String? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
-        modifier = modifier.onFocusChanged { isFocused = it.isFocused },
+        modifier = modifier
+            .onFocusChanged { isFocused = it.isFocused }
+            .semantics { contentDescription = contentDesc ?: text },
         shape = RoundedCornerShape(8.dp),
         color = when {
             isFocused -> AccentCyan
             highlight -> Color(0x3300E5FF)
-            else -> SearchBarBg
+            else -> SurfaceGlass
         },
         border = BorderStroke(1.dp, if (isFocused || highlight) AccentCyan else Color(0x22FFFFFF))
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(
+                horizontal = if (compact) 7.dp else 10.dp,
+                vertical = if (compact) 7.dp else 8.dp
+            ),
             contentAlignment = Alignment.Center
         ) {
             Text(

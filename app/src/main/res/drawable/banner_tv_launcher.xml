@@ -1,0 +1,78 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <!-- Full-Bleed Obsidian-Midnight Gradient -->
+    <path android:pathData="M0,0h320v180h-320z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="320"
+                android:endY="180"
+                android:type="linear">
+                <item android:color="#0F1B33" android:offset="0.0" />
+                <item android:color="#0A0E17" android:offset="0.55" />
+                <item android:color="#05070A" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft Cyan Ambient Halo -->
+    <path
+        android:fillColor="#2200E5FF"
+        android:pathData="M160,12a78,78 0 1,0 0,156a78,78 0 1,0 0,-156z" />
+
+    <!-- Subtle Decorative Horizon Wave -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5FF"
+        android:strokeAlpha="0.18"
+        android:strokeWidth="2.5"
+        android:pathData="M-10,150 Q160,112 330,150" />
+
+    <!-- TV Frame Outer Shell -->
+    <path
+        android:fillColor="#111A2E"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="4.5"
+        android:pathData="M86,36 h148 a12,12 0 0,1 12,12 v78 a12,12 0 0,1 -12,12 h-148 a12,12 0 0,1 -12,-12 v-78 a12,12 0 0,1 12,-12 z" />
+
+    <!-- TV Stand Neck & Base -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M150,138 h20 v10 h-20 z M126,148 h68 a4,4 0 0,1 0,8 h-68 a4,4 0 0,1 0,-8 z" />
+
+    <!-- Launcher App Grid Tiles Inside TV -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M94,54 h38 a5,5 0 0,1 5,5 v20 a5,5 0 0,1 -5,5 h-38 a5,5 0 0,1 -5,-5 v-20 a5,5 0 0,1 5,-5 z" />
+    <path
+        android:fillColor="#2979FF"
+        android:pathData="M144,54 h32 a5,5 0 0,1 5,5 v20 a5,5 0 0,1 -5,5 h-32 a5,5 0 0,1 -5,-5 v-20 a5,5 0 0,1 5,-5 z" />
+    <path
+        android:fillColor="#6366F1"
+        android:pathData="M188,54 h38 a5,5 0 0,1 5,5 v20 a5,5 0 0,1 -5,5 h-38 a5,5 0 0,1 -5,-5 v-20 a5,5 0 0,1 5,-5 z" />
+
+    <path
+        android:fillColor="#1E293B"
+        android:strokeColor="#38BDF8"
+        android:strokeAlpha="0.55"
+        android:strokeWidth="1.5"
+        android:pathData="M94,94 h38 a5,5 0 0,1 5,5 v18 a5,5 0 0,1 -5,5 h-38 a5,5 0 0,1 -5,-5 v-18 a5,5 0 0,1 5,-5 z" />
+    <path
+        android:fillColor="#1E293B"
+        android:strokeColor="#38BDF8"
+        android:strokeAlpha="0.55"
+        android:strokeWidth="1.5"
+        android:pathData="M144,94 h32 a5,5 0 0,1 5,5 v18 a5,5 0 0,1 -5,5 h-32 a5,5 0 0,1 -5,-5 v-18 a5,5 0 0,1 5,-5 z" />
+    <path
+        android:fillColor="#1E293B"
+        android:strokeColor="#38BDF8"
+        android:strokeAlpha="0.55"
+        android:strokeWidth="1.5"
+        android:pathData="M188,94 h38 a5,5 0 0,1 5,5 v18 a5,5 0 0,1 -5,5 h-38 a5,5 0 0,1 -5,-5 v-18 a5,5 0 0,1 5,-5 z" />
+</vector>
