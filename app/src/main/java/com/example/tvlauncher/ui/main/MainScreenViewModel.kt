@@ -39,6 +39,8 @@ import com.example.tvlauncher.data.ReleaseInfo
 import com.example.tvlauncher.data.UpdateChecker
 import com.example.tvlauncher.files.FileManagerPrefs
 import com.example.tvlauncher.files.TvFileManagerActivity
+import com.example.tvlauncher.screensaver.DizdarScreensaverActivity
+import com.example.tvlauncher.screensaver.ScreensaverPrefs
 import com.example.tvlauncher.services.LauncherAccessibilityService
 import com.example.tvlauncher.ui.main.MainScreenUiState.Success
 import kotlinx.coroutines.Dispatchers
@@ -210,6 +212,9 @@ class MainScreenViewModel(
 
   private val _isFileManagerRemoved = MutableStateFlow(FileManagerPrefs.isRemoved(appContext))
   val isFileManagerRemoved: StateFlow<Boolean> = _isFileManagerRemoved.asStateFlow()
+
+  private val _isScreensaverRemoved = MutableStateFlow(ScreensaverPrefs.isRemoved(appContext))
+  val isScreensaverRemoved: StateFlow<Boolean> = _isScreensaverRemoved.asStateFlow()
 
   private val _isMediaViewerInstalled = MutableStateFlow(
     UpdateChecker.isPackageInstalled(appContext, UpdateChecker.MEDIA_VIEWER_PACKAGE)
@@ -611,10 +616,11 @@ class MainScreenViewModel(
   private val statusFlagsFlow = combine(
     _isBrowserRemoved,
     _isFileManagerRemoved,
+    _isScreensaverRemoved,
     _hasLoadedApps,
     _loadError
-  ) { browserRemoved, filesRemoved, hasLoaded, loadError ->
-    AppStatusFlags(browserRemoved, filesRemoved, hasLoaded, loadError)
+  ) { browserRemoved, filesRemoved, screensaverRemoved, hasLoaded, loadError ->
+    AppStatusFlags(browserRemoved, filesRemoved, screensaverRemoved, hasLoaded, loadError)
   }
 
   private val folderPackagesFlow = combine(
@@ -643,6 +649,7 @@ class MainScreenViewModel(
         hidden = input.hidden,
         browserRemoved = flags.browserRemoved,
         filesRemoved = flags.filesRemoved,
+        screensaverRemoved = flags.screensaverRemoved,
         query = "",
         folderPackages = folderPackages
       )
@@ -717,6 +724,59 @@ class MainScreenViewModel(
       if (isEn) "Dizdar Dosya restored." else "Dizdar Dosya geri yüklendi.",
       Toast.LENGTH_SHORT
     ).show()
+  }
+
+  fun removeInternalScreensaver(ctx: Context) {
+    ScreensaverPrefs.remove(ctx.applicationContext)
+    _isScreensaverRemoved.value = true
+    val isEn = _appLanguage.value == "en"
+    Toast.makeText(
+      ctx,
+      if (isEn) "Dizdar Screensaver removed." else "Dizdar Ekran Koruyucu kaldırıldı.",
+      Toast.LENGTH_SHORT
+    ).show()
+  }
+
+  fun restoreInternalScreensaver(ctx: Context) {
+    val safeCtx = ctx.applicationContext
+    ScreensaverPrefs.restore(safeCtx)
+    _isScreensaverRemoved.value = false
+    if (_allApps.value.none { it.packageName == ScreensaverPrefs.VIRTUAL_PACKAGE }) {
+      val icon = ContextCompat.getDrawable(safeCtx, R.drawable.ic_dizdar_screensaver)
+      val banner = ContextCompat.getDrawable(safeCtx, R.drawable.banner_dizdar_screensaver)
+      if (icon != null) {
+        _allApps.value = _allApps.value + AppInfo(
+          label = "Dizdar Ekran Koruyucu",
+          packageName = ScreensaverPrefs.VIRTUAL_PACKAGE,
+          activityName = "com.example.tvlauncher.screensaver.DizdarScreensaverActivity",
+          icon = icon,
+          banner = banner,
+          cardBackgroundColor = 0xFF0A1730.toInt()
+        )
+      }
+    }
+    val isEn = _appLanguage.value == "en"
+    Toast.makeText(
+      ctx,
+      if (isEn) "Dizdar Screensaver restored." else "Dizdar Ekran Koruyucu geri yüklendi.",
+      Toast.LENGTH_SHORT
+    ).show()
+  }
+
+  fun openScreensaverApp(ctx: Context) {
+    val isEn = _appLanguage.value == "en"
+    try {
+      val intent = Intent(ctx, DizdarScreensaverActivity::class.java).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      ctx.startActivity(intent)
+    } catch (e: Exception) {
+      Toast.makeText(
+        ctx,
+        if (isEn) "Could not launch screensaver app: ${e.localizedMessage}" else "Ekran koruyucu uygulaması başlatılamadı: ${e.localizedMessage}",
+        Toast.LENGTH_SHORT
+      ).show()
+    }
   }
 
   fun openOrInstallMediaViewer(ctx: Context) {
@@ -1236,6 +1296,7 @@ class MainScreenViewModel(
       hidden = _hiddenApps.value,
       browserRemoved = _isBrowserRemoved.value,
       filesRemoved = _isFileManagerRemoved.value,
+      screensaverRemoved = _isScreensaverRemoved.value,
       query = ""
     ).map { it.packageName }
 
@@ -1306,6 +1367,10 @@ class MainScreenViewModel(
       removeInternalFileManager(context)
       return
     }
+    if (packageName == ScreensaverPrefs.VIRTUAL_PACKAGE) {
+      removeInternalScreensaver(context)
+      return
+    }
     if (packageName == UpdateChecker.DIZDAR_STORE_VIRTUAL_PACKAGE) {
       toggleAppVisibility(packageName)
       val isEn = _appLanguage.value == "en"
@@ -1364,6 +1429,10 @@ class MainScreenViewModel(
           Toast.LENGTH_SHORT
         ).show()
       }
+      return
+    }
+    if (app.packageName == ScreensaverPrefs.VIRTUAL_PACKAGE) {
+      openScreensaverApp(context)
       return
     }
     try {
@@ -1887,6 +1956,7 @@ class MainScreenViewModel(
   private data class AppStatusFlags(
     val browserRemoved: Boolean,
     val filesRemoved: Boolean,
+    val screensaverRemoved: Boolean,
     val hasLoaded: Boolean,
     val loadError: Throwable?
   )
@@ -1963,13 +2033,15 @@ class MainScreenViewModel(
       browserRemoved: Boolean,
       filesRemoved: Boolean,
       query: String,
-      folderPackages: Set<String>? = null
+      folderPackages: Set<String>? = null,
+      screensaverRemoved: Boolean = false
     ): List<AppInfo> {
       val trimmedQuery = query.trim().lowercase(Locale.ROOT)
       val visibleApps = apps.filter { app ->
         !hidden.contains(app.packageName) &&
           !(browserRemoved && app.packageName == BrowserPrefs.VIRTUAL_PACKAGE) &&
           !(filesRemoved && app.packageName == FileManagerPrefs.VIRTUAL_PACKAGE) &&
+          !(screensaverRemoved && app.packageName == ScreensaverPrefs.VIRTUAL_PACKAGE) &&
           (folderPackages == null || folderPackages.contains(app.packageName)) &&
           (trimmedQuery.isEmpty() ||
             app.label.lowercase(Locale.ROOT).contains(trimmedQuery) ||

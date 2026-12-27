@@ -416,6 +416,7 @@ internal fun MainScreen(
   val updateStatusMessage by viewModel.updateStatusMessage.collectAsStateWithLifecycle()
   val isBrowserRemoved by viewModel.isBrowserRemoved.collectAsStateWithLifecycle()
   val isFileManagerRemoved by viewModel.isFileManagerRemoved.collectAsStateWithLifecycle()
+  val isScreensaverRemoved by viewModel.isScreensaverRemoved.collectAsStateWithLifecycle()
   val isMediaViewerInstalled by viewModel.isMediaViewerInstalled.collectAsStateWithLifecycle()
   val mediaViewerStatus by viewModel.mediaViewerStatus.collectAsStateWithLifecycle()
   val mediaViewerPromptDismissed by viewModel.mediaViewerPromptDismissed.collectAsStateWithLifecycle()
@@ -2089,6 +2090,7 @@ internal fun MainScreen(
         onToggleAppInFolder = { folderId, pkg -> viewModel.toggleAppInFolder(folderId, pkg) },
         isBrowserRemoved = isBrowserRemoved,
         isFileManagerRemoved = isFileManagerRemoved,
+        isScreensaverRemoved = isScreensaverRemoved,
         isMediaViewerInstalled = isMediaViewerInstalled,
         mediaViewerStatus = mediaViewerStatus,
         githubApps = githubApps,
@@ -2131,6 +2133,23 @@ internal fun MainScreen(
             )
           }
         },
+        onToggleScreensaverRemoved = {
+          if (isScreensaverRemoved) {
+            viewModel.restoreInternalScreensaver(context)
+          } else {
+            pendingConfirmAction = PendingConfirmAction(
+              title = if (isEnglish) "Remove Built-in Screensaver?" else "Dahili Ekran Koruyucu Kaldırılsın mı?",
+              message = if (isEnglish) {
+                "Built-in Dizdar Screensaver will be removed from the home screen. You can restore it anytime from Settings."
+              } else {
+                "Dahili Dizdar Ekran Koruyucu ana ekrandan kaldırılacak. İstediğiniz zaman Ayarlar'dan geri yükleyebilirsiniz."
+              },
+              confirmLabel = if (isEnglish) "Remove" else "Kaldır",
+              onConfirm = { viewModel.removeInternalScreensaver(context) }
+            )
+          }
+        },
+        onOpenScreensaverApp = { viewModel.openScreensaverApp(context) },
         onMediaViewerClick = { viewModel.openOrInstallMediaViewer(context) },
         onLoadGithubApps = { force -> viewModel.loadGithubApkApps(force) },
         onInstallGithubApp = { app -> viewModel.installGithubApkApp(context, app) },
@@ -3761,6 +3780,7 @@ fun LauncherSettingsDrawer(
   onToggleAppInFolder: (String, String) -> Unit = { _, _ -> },
   isBrowserRemoved: Boolean = false,
   isFileManagerRemoved: Boolean = false,
+  isScreensaverRemoved: Boolean = false,
   isMediaViewerInstalled: Boolean = false,
   mediaViewerStatus: String? = null,
   githubApps: List<GitHubApkApp> = emptyList(),
@@ -3773,6 +3793,8 @@ fun LauncherSettingsDrawer(
   onLanguageSelected: (String) -> Unit = {},
   onToggleBrowserRemoved: () -> Unit = {},
   onToggleFileManagerRemoved: () -> Unit = {},
+  onToggleScreensaverRemoved: () -> Unit = {},
+  onOpenScreensaverApp: () -> Unit = {},
   onMediaViewerClick: () -> Unit = {},
   onLoadGithubApps: (Boolean) -> Unit = {},
   onInstallGithubApp: (GitHubApkApp) -> Unit = {},
@@ -4484,6 +4506,7 @@ fun LauncherSettingsDrawer(
                   isEnglish = isEnglish,
                   isBrowserRemoved = isBrowserRemoved,
                   isFileManagerRemoved = isFileManagerRemoved,
+                  isScreensaverRemoved = isScreensaverRemoved,
                   isMediaViewerInstalled = isMediaViewerInstalled,
                   mediaViewerStatus = mediaViewerStatus,
                   focusRequester = extraSectionFocusRequester,
@@ -4498,7 +4521,8 @@ fun LauncherSettingsDrawer(
                   },
                   onMediaViewerClick = onMediaViewerClick,
                   onToggleBrowserRemoved = onToggleBrowserRemoved,
-                  onToggleFileManagerRemoved = onToggleFileManagerRemoved
+                  onToggleFileManagerRemoved = onToggleFileManagerRemoved,
+                  onToggleScreensaverRemoved = onToggleScreensaverRemoved
                 )
               } else if (currentSection == "folders") {
                 customFoldersSection(
@@ -4544,6 +4568,7 @@ fun LauncherSettingsDrawer(
                     runCatching { closeButtonFocusRequester.requestFocus() }
                     currentSection = "screensaver_folder"
                   },
+                  onOpenScreensaverApp = onOpenScreensaverApp,
                   onStartScreensaverNow = onStartScreensaverNow
                 )
               } else if (currentSection == "private_dns") {

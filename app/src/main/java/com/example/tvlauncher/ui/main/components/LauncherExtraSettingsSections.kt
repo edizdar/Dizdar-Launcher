@@ -320,6 +320,7 @@ fun LazyListScope.appsManagementSection(
     isEnglish: Boolean,
     isBrowserRemoved: Boolean,
     isFileManagerRemoved: Boolean,
+    isScreensaverRemoved: Boolean = false,
     isMediaViewerInstalled: Boolean,
     mediaViewerStatus: String?,
     focusRequester: FocusRequester,
@@ -327,7 +328,8 @@ fun LazyListScope.appsManagementSection(
     onOpenGithubApps: () -> Unit,
     onMediaViewerClick: () -> Unit,
     onToggleBrowserRemoved: () -> Unit,
-    onToggleFileManagerRemoved: () -> Unit
+    onToggleFileManagerRemoved: () -> Unit,
+    onToggleScreensaverRemoved: () -> Unit = {}
 ) {
     item(key = "apps_mgmt") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -400,6 +402,7 @@ fun LazyListScope.screensaverSubMenuSection(
     focusRequester: FocusRequester,
     onScreensaverTimeoutSelected: (Int) -> Unit,
     onOpenFolderSettings: () -> Unit,
+    onOpenScreensaverApp: () -> Unit = {},
     onStartScreensaverNow: () -> Unit
 ) {
     item(key = "screensaver_sub") {
@@ -474,13 +477,17 @@ fun LazyListScope.screensaverSubMenuSection(
                 ScreensaverMediaLoader.formatFolderLabel(screensaverFolder)
             }
             LightweightSettingsButton(
+                text = if (isEnglish) "🖼 Open Screensaver App (Source & Album)" else "🖼 Ekran Koruyucu Uygulamasını Aç (Kaynak & Albüm)",
+                onClick = onOpenScreensaverApp,
+                highlight = true
+            )
+            LightweightSettingsButton(
                 text = if (isEnglish) "📁 Photo Folder: $folderLabel" else "📁 Fotoğraf Dizini: $folderLabel",
                 onClick = onOpenFolderSettings
             )
             LightweightSettingsButton(
                 text = if (isEnglish) "▶ Start Screensaver Now" else "▶ Ekran Koruyucuyu Şimdi Başlat",
-                onClick = onStartScreensaverNow,
-                highlight = true
+                onClick = onStartScreensaverNow
             )
         }
     }

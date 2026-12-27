@@ -128,6 +128,29 @@
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize" />
 
+        <activity
+            android:name=".screensaver.DizdarScreensaverActivity"
+            android:exported="true"
+            android:label="Dizdar Ekran Koruyucu"
+            android:launchMode="singleTask"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize" />
+
+        <service
+            android:name=".screensaver.DizdarScreensaverService"
+            android:exported="true"
+            android:label="Dizdar Ekran Koruyucu"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.dream"
+                android:resource="@xml/dizdar_dream_info" />
+        </service>
+
         <service
             android:name=".services.LauncherAccessibilityService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
