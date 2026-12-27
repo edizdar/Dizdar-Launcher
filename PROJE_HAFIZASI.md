@@ -1,5 +1,5 @@
 # PROJE HAFIZASI — Dizdar Launcher
-Son güncelleme: 2026-12-27 | Sürüm: v2.5.8 (versionCode 55) | Branch: main
+Son güncelleme: 2026-12-27 | Sürüm: v2.5.10 (versionCode 57) | Branch: main
 
 ## 1. Amaç
 Android TV, Google TV, Android Box ve mobil/tablet (Android 7.0–16) cihazlar için reklamsız, ultra hafif, güvenli, kumanda (D-pad) + dokunmatik uyumlu başlatıcı. Dahili kaldırılabilir TV Tarayıcısı, TV Dosya Yöneticisi, Özel DNS (DoT) yöneticisi, OLED/fotoğraf ekran koruyucu ve GitHub APK Mağazası içerir.
@@ -8,7 +8,7 @@ Android TV, Google TV, Android Box ve mobil/tablet (Android 7.0–16) cihazlar i
 - Teknoloji: Kotlin 2.3.20, Jetpack Compose (BOM 2026.03.01), AGP 9.0.1, Media3 ExoPlayer 1.5.1 (HLS + DASH), minSdk 24 / targetSdk 36, JDK 17.
 - Repo: `https://github.com/edizdar/Dizdar-Launcher` | Geliştirici: Erol Dizdar (`https://www.eroldizdar.tr`) | Lisans: MIT.
 - Derle & test: `.\gradlew.bat compileDebugKotlin compileDebugAndroidTestKotlin testDebugUnitTest lintDebug assembleDebug`
-- APK çıktısı: `app\build\outputs\apk\debug\DizdarLauncher-v2.5.8.apk` (dinamik `versionName`; release derlemelerinde R8 `isMinifyEnabled = true` + `isShrinkResources = true`)
+- APK çıktısı: `app\build\outputs\apk\debug\DizdarLauncher-v2.5.10.apk` (dinamik `versionName`; release derlemelerinde R8 `isMinifyEnabled = true` + `isShrinkResources = true`)
 - ADB yolu (PATH'te değil): `C:\Users\Dizdar\AppData\Local\Android\Sdk\platform-tools\adb.exe`
 - Test cihazı: Android Box (`KM1`, Android 10 / API 29), ağ üzerinden ADB.
 
@@ -26,18 +26,19 @@ Android TV, Google TV, Android Box ve mobil/tablet (Android 7.0–16) cihazlar i
 | `ui/main/components/LauncherExtraSettingsSections.kt` | Ayarlar durum şeridi (LAN/Wi-Fi, DoT DNS, USB, Bluetooth kumanda pil %), 8 kategorili menü, Özel Klasörler yönetimi, yüksek kontrast odak çerçeveleri, Özel DNS, Ekran Koruyucu (IO-güvenli dizin gezgini), GitHub Mağaza, Dil (TR/EN), Hakkında |
 | `ui/main/components/OledScreensaverOverlay.kt` | Saf siyah OLED + fotoğraf slayt ekran koruyucu; her iki modda OLED piksel kaydırma, `BackHandler` + dokunma + OK-wake koruması, TR/EN |
 | `browser/` (`TvBrowserActivity.kt`, `StreamPlayerOverlay.kt`, `StreamSniffer.kt`, `BrowserDownloader.kt`, `BrowserPrefs.kt`, `BrowserOverlays.kt`) | İzole `:browser` sürecinde (`WebView.setDataDirectorySuffix`, `singleTask`), DPI ölçekli sanal fare, drive-by APK onayı, sıkılaştırılmış WebView/SSL, M3U8/MP4/DASH/IPTV yakalama, Media3 ExoPlayer (Play/Pause ilk odak, etkileşimli seekbar, dokunmatik kontroller), tam TR/EN |
-| `files/` (`TvFileManagerActivity.kt`, `FileOperationsHelper.kt`, `LocalWifiFileServer.kt`, `LocalFtpServer.kt`, `FileManagerPrefs.kt`) | İzole `:files` sürecinde uyarlanabilir TV Dashboard, sol menü, dosya arama, Depolama Analizi, QR kod + oturum PIN korumalı LAN-only HTTP (`:8080`) & pasif FTP (`:2121`), Zip-Bomb/Zip-Slip korumalı Unzip, çakışma korumalı kopyala/taşı, kalıcı silme onayı, tam TR/EN |
+| `files/` (`TvFileManagerActivity.kt`, `FileOperationsHelper.kt`, `LocalWifiFileServer.kt`, `LocalFtpServer.kt`, `FileManagerPrefs.kt`) | İzole `:files` sürecinde uyarlanabilir TV Dashboard, sol menü, dosya arama, Depolama Analizi, QR kodlu doğrudan LAN Web Transfer (`:8080`) & şifresiz pasif FTP (`:2121`), Zip-Bomb/Zip-Slip korumalı Unzip, çakışma korumalı kopyala/taşı, kalıcı silme onayı, tam TR/EN |
 | `res/drawable/banner_tv_launcher.xml`, `banner_dizdar_*.xml`, `ic_launcher.png` | Gerçek PNG uygulama ikonu, 16:9 Launcher TV banner'ı ve dahili modül 16:9 vektör banner'ları; koyu `Theme.Material.NoActionBar` başlangıç teması |
 | `res/values/strings.xml` & `res/values-en/strings.xml` | Türkçe ve İngilizce sistem/erişilebilirlik metinleri |
 
 ## 4. Alınan Kritik Kararlar
 - İzole süreçler (`:browser`, `:files`, ayrı `taskAffinity`, `Process.killProcess` kaldırıldı — temiz yaşam döngüsü + API 28+ WebView suffix).
-- Sıfır harici sunucu/SDK yükü — HTTP/FTP sunucuları saf Java socket, yalnızca LAN arayüzüne bağlanır, oturum bazlı 6 haneli PIN + CSRF/path-traversal korumalıdır.
+- Sıfır harici sunucu/SDK yükü — HTTP/FTP sunucuları saf Java socket, yalnızca LAN arayüzüne bağlanır, PIN/şifre olmadan doğrudan erişilir (path-traversal, gizli klasör ve özyinelemeli `DELE` korumalıdır).
 - Bağımsız APK projeleri ayrıca oluşturuldu: `D:\Projeler\Projeler\DizdarDns`, `D:\Projeler\Projeler\DizdarDosya`, `D:\Projeler\Projeler\DizdarTvBrowser`. Bağımsız APK kurulursa Launcher kendi dahili kopyasını otomatik gizler.
 - Özel DNS (`WRITE_SECURE_SETTINGS`) root gerektirmez; yeni cihazlarda tek seferlik `adb shell pm grant com.example.tvlauncher android.permission.WRITE_SECURE_SETTINGS` gerekir.
 
 ## 5. Mevcut Durum
-- `v2.5.8` (`versionCode 55`) **2026-12-27** tarihinde GitHub Release ve Wiki olarak yayınlandı (`edizdar/Dizdar-Launcher`, tag `v2.5.8`).
+- `v2.5.10` (`versionCode 57`) **2026-12-27** tarihinde GitHub Release ve Wiki olarak yayınlandı (`edizdar/Dizdar-Launcher`, tag `v2.5.10`).
+- `v2.5.9`–`v2.5.10` değişikliği: FTP kullanıcı adı/şifre ve Web Transfer PIN zorunluluğu kaldırıldı; Dizdar Browser film/video oynatma ve akış yakalama geri yüklendi (`MIXED_CONTENT_COMPATIBILITY_MODE`, 3. parti çerezler, `mediaPlaybackRequiresUserGesture = false`, `about:`/`blob:`/`data:` desteği, SSL "Devam Et" seçeneği, esnek `StreamSniffer` URL kontrolü, `setAllowCrossProtocolRedirects(true)` ve `referer` çerez yedeği).
 - `v2.5.8` değişikliği: `UpdateChecker.kt` artık önce `raw.githubusercontent.com/edizdar/D-Store/main/catalog.json` tek CDN isteğini kullanır (BOM temizleme, 10 dk önbellek, saatlik 60 GitHub REST API sınırı ortadan kalktı); yedek REST API'de herhangi bir repo `HTTP 403`/`429` dönerse eksik liste yerine `Result.failure` döner.
 - Son düzeltmeler (`v2.5.5`–`v2.5.7`): `TvFileManagerActivity` odak kaybı ve resim önizleme `Back` dönüşü (`Dialog` + `restoreFocusNonce` + `LazyColumn` sol menü), aktif kategoriye odak girişi (`focusGroup` + `onEnter`), Grid kartlarından `"Seçenekler ⋮"` kaldırılması, uzun basma menüsü ve onay diyaloglarında `hasSeenFreshConfirmDown` `onPreviewKeyEvent` koruması.
 - Öne çıkanlar: güvenlik sıkılaştırma (PIN/CSRF/LAN-only HTTP & FTP, Zip-Bomb/Zip-Slip, Drive-by APK onayı), çoklu cihaz/ekran uyumu, tam TR/EN, ana ekrandan Google Arama → Dizdar Browser, özel klasörler/kategoriler, şeffaf gölgeli uygulama etiketleri, Ayarlar durum şeridi & Bluetooth kumanda pil %, R8 release küçültme (`isMinifyEnabled = true`, `isShrinkResources = true`), 21/21 birim testi.

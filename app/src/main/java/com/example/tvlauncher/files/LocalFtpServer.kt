@@ -153,7 +153,7 @@ class LocalFtpServer(
                     writer.flush()
                 }
 
-                send("220 Dizdar Dosya FTP Server Ready (Auth Required)")
+                send("220 Dizdar Dosya FTP Server Ready")
 
                 while (running) {
                     val line = readLineBounded(inp, MAX_CMD_BYTES) ?: break
@@ -165,34 +165,15 @@ class LocalFtpServer(
                     val cmd = (if (spaceIdx > 0) line.substring(0, spaceIdx) else line).uppercase(Locale.US)
                     val arg = if (spaceIdx > 0) line.substring(spaceIdx + 1).trim() else ""
 
-                    // Enforce authentication before any file/session command
-                    if (!authenticated && cmd !in PRE_AUTH_COMMANDS) {
-                        send("530 Please login with USER and PASS")
-                        continue
-                    }
-
                     when (cmd) {
                         "USER" -> {
-                            authenticated = false
-                            if (arg.equals(FTP_USERNAME, ignoreCase = true)) {
-                                pendingUser = arg
-                                send("331 Password required for $FTP_USERNAME")
-                            } else {
-                                pendingUser = null
-                                Thread.sleep(250)
-                                send("530 Invalid username")
-                            }
+                            pendingUser = arg
+                            authenticated = true
+                            send("230 Login successful")
                         }
                         "PASS" -> {
-                            val ok = pendingUser != null && LocalWifiFileServer.constantTimeEquals(arg, sessionPin)
-                            if (ok) {
-                                authenticated = true
-                                send("230 Login successful")
-                            } else {
-                                authenticated = false
-                                Thread.sleep(400)
-                                send("530 Login incorrect")
-                            }
+                            authenticated = true
+                            send("230 Login successful")
                         }
                         "SYST" -> send("215 UNIX Type: L8")
                         "FEAT" -> send("211-Features:\r\n UTF8\r\n SIZE\r\n PASV\r\n211 End")

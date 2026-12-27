@@ -88,8 +88,8 @@ class LocalWifiFileServer(
     }
 
     fun getQuickConnectUrl(): String? {
-        if (!running || sessionPin.isBlank()) return null
-        return "http://$boundIp:$port/?pin=$sessionPin"
+        if (!running || boundIp.isBlank()) return null
+        return "http://$boundIp:$port/"
     }
 
     fun stop() {
@@ -168,47 +168,9 @@ class LocalWifiFileServer(
 
                 val isEn = isEnglishProvider()
 
-                // Login POST endpoint (validates 6-digit PIN and sets HttpOnly SameSite=Strict cookie)
-                if (method == "POST" && requestPath == "/login") {
-                    if (!isSameOriginRequest(headers)) {
-                        sendHtml(output, "403 Forbidden", "<h3>Forbidden origin</h3>")
-                        return
-                    }
-                    val len = (headers["content-length"]?.toLongOrNull() ?: 0L).coerceIn(0L, 4096L).toInt()
-                    val bodyBytes = readExactBytes(input, len)
-                    val bodyStr = String(bodyBytes, Charsets.UTF_8)
-                    val submittedPin = extractFormParam(bodyStr, "pin")?.trim() ?: ""
-                    if (constantTimeEquals(submittedPin, sessionPin)) {
-                        sendRedirectWithSessionCookie(output, "/")
-                    } else {
-                        Thread.sleep(350)
-                        sendHtml(output, "401 Unauthorized", buildLoginPage(isEn, error = true))
-                    }
-                    return
-                }
-
-                // Quick QR / URL PIN login: GET /?pin=XXXXXX -> validate, set cookie, strip PIN via redirect
-                if (method == "GET" && requestPath == "/") {
-                    val queryPin = extractQueryParam(rawTarget, "pin")?.trim()
-                    if (!queryPin.isNullOrBlank()) {
-                        if (constantTimeEquals(queryPin, sessionPin)) {
-                            sendRedirectWithSessionCookie(output, "/")
-                        } else {
-                            Thread.sleep(350)
-                            sendHtml(output, "401 Unauthorized", buildLoginPage(isEn, error = true))
-                        }
-                        return
-                    }
-                }
-
-                // Authenticate via HttpOnly session cookie or X-Dizdar-Pin header
-                val authed = isRequestAuthenticated(headers)
-                if (!authed) {
-                    if (method == "GET") {
-                        sendHtml(output, "401 Unauthorized", buildLoginPage(isEn, error = false))
-                    } else {
-                        sendHtml(output, "401 Unauthorized", "<h3>Unauthorized</h3>")
-                    }
+                // Direct local LAN access (no PIN required)
+                if (method == "GET" && requestPath == "/" && !extractQueryParam(rawTarget, "pin").isNullOrBlank()) {
+                    sendRedirect(output, "/")
                     return
                 }
 

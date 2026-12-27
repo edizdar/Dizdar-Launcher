@@ -759,9 +759,9 @@ private fun TvFileManagerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val activeInfo = buildString {
-                            if (wifiServerUrl != null) append("Web: $wifiServerUrl (PIN: $wifiSessionPin)")
+                            if (wifiServerUrl != null) append("Web: $wifiServerUrl")
                             if (wifiServerUrl != null && ftpServerUrl != null) append("   •   ")
-                            if (ftpServerUrl != null) append("FTP: $ftpServerUrl (PIN: $ftpSessionPin)")
+                            if (ftpServerUrl != null) append("FTP: $ftpServerUrl")
                         }
                         Text(
                             text = if (isEnglish) "Active Server — $activeInfo" else "Aktif Sunucu — $activeInfo",
@@ -2749,8 +2749,8 @@ private fun FileManagerRemoteView(
                         )
                     }
                     Text(
-                        if (isEnglish) "Upload and download files from any PC or phone browser. Protected with a per-session 6-digit PIN."
-                        else "Bilgisayar veya telefon tarayıcısından dosya yükleyin ve indirin. Oturum bazlı 6 haneli PIN ile korunur.",
+                        if (isEnglish) "Upload and download files directly from any PC or phone browser on your local network."
+                        else "Aynı ağdaki bilgisayar veya telefon tarayıcısından doğrudan dosya yükleyin ve indirin.",
                         color = TextSecondary,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -2764,10 +2764,6 @@ private fun FileManagerRemoteView(
                                 ServerBadge(
                                     label = if (isEnglish) "Open in Browser:" else "Tarayıcıya bu adresi yazın:",
                                     url = wifiServerUrl
-                                )
-                                ServerBadge(
-                                    label = if (isEnglish) "Session PIN:" else "Oturum PIN Kodu:",
-                                    url = wifiSessionPin
                                 )
                             }
                             if (!wifiQuickUrl.isNullOrBlank()) {
@@ -2817,8 +2813,8 @@ private fun FileManagerRemoteView(
                         )
                     }
                     Text(
-                        if (isEnglish) "Connect with Windows Explorer, FileZilla, or mobile FTP apps using the session username and PIN."
-                        else "Windows Gezgini, FileZilla veya mobil FTP uygulamalarıyla oturum kullanıcı adı ve şifresiyle bağlanın.",
+                        if (isEnglish) "Connect directly with Windows Explorer, FileZilla, or mobile FTP apps (no username/password required)."
+                        else "Windows Gezgini, FileZilla veya mobil FTP uygulamalarıyla şifresiz olarak doğrudan bağlanın.",
                         color = TextSecondary,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -2826,10 +2822,6 @@ private fun FileManagerRemoteView(
                         ServerBadge(
                             label = if (isEnglish) "FTP Address:" else "FTP Adresi:",
                             url = ftpServerUrl
-                        )
-                        ServerBadge(
-                            label = if (isEnglish) "Username / Password:" else "Kullanıcı Adı / Şifre:",
-                            url = "$ftpUsername  /  $ftpSessionPin"
                         )
                     }
                     FileActionButton(

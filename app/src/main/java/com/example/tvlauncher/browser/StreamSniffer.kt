@@ -41,10 +41,16 @@ object StreamSniffer {
     )
 
     fun isSafeHttpUrl(url: String): Boolean {
-        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
-        val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
-        if (scheme != "http" && scheme != "https") return false
-        return !uri.host.isNullOrBlank()
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed.any { it == '\n' || it == '\r' || it == '\u0000' }) return false
+        val lower = trimmed.lowercase(Locale.US)
+        val afterScheme = when {
+            lower.startsWith("https://") -> trimmed.substring(8)
+            lower.startsWith("http://") -> trimmed.substring(7)
+            else -> return false
+        }
+        val hostPart = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        return hostPart.isNotBlank()
     }
 
     fun isSafeStreamScheme(url: String): Boolean {
@@ -79,19 +85,22 @@ object StreamSniffer {
      */
     fun classifyStreamUrl(url: String): String? {
         if (!isSafeHttpUrl(url)) return null
-        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
-        val path = (uri.path ?: "").lowercase(Locale.US)
-        if (path.isBlank()) return null
+        val lower = url.trim().lowercase(Locale.US)
+        val cleanPath = lower.substringBefore('?').substringBefore('#')
+        if (cleanPath.isBlank()) return null
 
-        if (NON_MEDIA_EXTENSIONS.any { path.endsWith(it) }) return null
+        if (NON_MEDIA_EXTENSIONS.any { cleanPath.endsWith(it) }) return null
 
-        val query = (uri.rawQuery ?: "").lowercase(Locale.US)
+        val query = if ('?' in lower) lower.substringAfter('?').substringBefore('#') else ""
         return when {
-            path.endsWith(".m3u8") -> "HLS (M3U8)"
-            path.endsWith(".m3u") || query.contains("type=m3u") && !path.endsWith(".html") -> "IPTV (M3U)"
-            path.endsWith(".mpd") -> "DASH (MPD)"
-            path.endsWith(".mp4") -> "MP4 Video"
-            path.endsWith(".mkv") || path.endsWith(".webm") -> "Video"
+            cleanPath.endsWith(".m3u8") ||
+                cleanPath.contains("/master.m3u8") ||
+                cleanPath.contains("/playlist.m3u8") -> "HLS (M3U8)"
+            cleanPath.endsWith(".m3u") ||
+                (query.contains("type=m3u") && !cleanPath.endsWith(".html")) -> "IPTV (M3U)"
+            cleanPath.endsWith(".mpd") -> "DASH (MPD)"
+            cleanPath.endsWith(".mp4") -> "MP4 Video"
+            cleanPath.endsWith(".mkv") || cleanPath.endsWith(".webm") -> "Video"
             else -> null
         }
     }

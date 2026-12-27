@@ -118,9 +118,10 @@ fun StreamPlayerOverlay(
                 }
             }
         }
-        // Security: attach cookies ONLY for the exact streamUrl origin (NEVER leak referer cookies!)
+        // Attach cookies for streamUrl or fall back to referer cookies (required by subdomain video CDNs)
         runCatching {
             val cookie = CookieManager.getInstance().getCookie(streamUrl)
+                ?: referer?.let { CookieManager.getInstance().getCookie(it) }
             if (!cookie.isNullOrBlank()) {
                 headers["Cookie"] = cookie
             }
@@ -128,7 +129,7 @@ fun StreamPlayerOverlay(
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(BROWSER_USER_AGENT)
-            .setAllowCrossProtocolRedirects(false)
+            .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(15_000)
             .setDefaultRequestProperties(headers)

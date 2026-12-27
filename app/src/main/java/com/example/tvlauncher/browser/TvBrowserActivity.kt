@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
@@ -212,7 +213,8 @@ private fun TvBrowserScreen(
 
     var downloadStatus by remember { mutableStateOf<String?>(null) }
     var pendingApkDownload by remember { mutableStateOf<PendingApkRequest?>(null) }
-    var pendingSslErrorUrl by remember { mutableStateOf<String?>(null) }
+    var pendingSslError by remember { mutableStateOf<Pair<SslErrorHandler, String>?>(null) }
+    val allowedSslHosts = remember { mutableStateSetOf<String>() }
     var showClearConfirm by remember { mutableStateOf(false) }
     var pendingDeleteBookmark by remember { mutableStateOf<BookmarkItem?>(null) }
 
@@ -229,7 +231,7 @@ private fun TvBrowserScreen(
         showIptvOverlay ||
         activePlayerStream != null ||
         customFullscreenView != null ||
-        pendingSslErrorUrl != null ||
+        pendingSslError != null ||
         pendingApkDownload != null ||
         showClearConfirm ||
         pendingDeleteBookmark != null
@@ -477,7 +479,10 @@ private fun TvBrowserScreen(
             showClearConfirm -> showClearConfirm = false
             pendingDeleteBookmark != null -> pendingDeleteBookmark = null
             pendingApkDownload != null -> pendingApkDownload = null
-            pendingSslErrorUrl != null -> pendingSslErrorUrl = null
+            pendingSslError != null -> {
+                pendingSslError?.first?.cancel()
+                pendingSslError = null
+            }
             customFullscreenView != null -> {
                 customFullscreenCallback?.onCustomViewHidden()
                 customFullscreenView = null
@@ -830,9 +835,14 @@ private fun TvBrowserScreen(
                             customFullscreenView = null
                             customFullscreenCallback = null
                         },
-                        onSslBlocked = { errUrl ->
-                            isCursorMode = false
-                            pendingSslErrorUrl = errUrl
+                        onSslError = { handler, errUrl ->
+                            val host = runCatching { Uri.parse(errUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+                            if (host.isNotBlank() && allowedSslHosts.contains(host)) {
+                                handler.proceed()
+                            } else {
+                                isCursorMode = false
+                                pendingSslError = handler to errUrl
+                            }
                         }
                     )
                 } else {
@@ -942,13 +952,22 @@ private fun TvBrowserScreen(
             )
         }
 
-        val sslUrl = pendingSslErrorUrl
-        if (sslUrl != null) {
+        val sslPair = pendingSslError
+        if (sslPair != null) {
+            val (sslHandler, sslUrl) = sslPair
             SslWarningDialog(
                 blockedUrl = sslUrl,
                 isEnglish = isEnglish,
+                onProceed = {
+                    val host = runCatching { Uri.parse(sslUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+                    if (host.isNotBlank()) allowedSslHosts.add(host)
+                    sslHandler.proceed()
+                    pendingSslError = null
+                    if (hasLoadedAnyPage) activateCursorMode()
+                },
                 onDismiss = {
-                    pendingSslErrorUrl = null
+                    sslHandler.cancel()
+                    pendingSslError = null
                     if (hasLoadedAnyPage) activateCursorMode()
                 }
             )
@@ -1271,7 +1290,7 @@ private fun BrowserWebContent(
     onDownloadRequested: (String, String?, String?) -> Unit,
     onShowCustomView: (View, WebChromeClient.CustomViewCallback?) -> Unit,
     onHideCustomView: () -> Unit,
-    onSslBlocked: (String) -> Unit
+    onSslError: (SslErrorHandler, String) -> Unit
 ) {
     val context = LocalContext.current
 
@@ -1288,10 +1307,11 @@ private fun BrowserWebContent(
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = true
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 settings.setSupportMultipleWindows(false)
+                settings.mediaPlaybackRequiresUserGesture = false
                 CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 settings.userAgentString =
                     "Mozilla/5.0 (Linux; Android 12; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
@@ -1345,7 +1365,14 @@ private fun BrowserWebContent(
                         request: WebResourceRequest?
                     ): Boolean {
                         val url = request?.url?.toString() ?: return true
-                        // Block dangerous non-http(s) schemes (file://, content://, javascript:, intent://, etc.)
+                        val lower = url.trim().lowercase(Locale.US)
+                        // Block only dangerous external schemes; allow http/https, about:blank, blob:, data: for embedded players
+                        if (lower.startsWith("file:") || lower.startsWith("content:") || lower.startsWith("intent:")) {
+                            return true
+                        }
+                        if (lower.startsWith("about:") || lower.startsWith("blob:") || lower.startsWith("data:")) {
+                            return false
+                        }
                         if (!StreamSniffer.isSafeHttpUrl(url)) return true
                         if (StreamSniffer.isBlockedAdUrl(url)) return true
                         if (url.lowercase(Locale.US).substringBefore('?').endsWith(".apk")) {
@@ -1382,10 +1409,9 @@ private fun BrowserWebContent(
                         handler: SslErrorHandler?,
                         error: SslError?
                     ) {
-                        // Security: never silently bypass SSL errors or persist host-wide allowlists
-                        handler?.cancel()
+                        if (handler == null) return
                         val errUrl = error?.url ?: currentUrlRef.get()
-                        post { onSslBlocked(errUrl) }
+                        post { onSslError(handler, errUrl) }
                     }
 
                     override fun onReceivedError(
@@ -1825,6 +1851,7 @@ private fun BrowserFullscreenVideoOverlay(
 private fun SslWarningDialog(
     blockedUrl: String,
     isEnglish: Boolean,
+    onProceed: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val closeFocus = remember { FocusRequester() }
@@ -1845,16 +1872,16 @@ private fun SslWarningDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = if (isEnglish) "Connection Not Secure (SSL Blocked)" else "Güvenli Olmayan Bağlantı Engellendi",
+                    text = if (isEnglish) "Connection Not Secure (SSL Warning)" else "Güvenli Olmayan Bağlantı Uyarısı",
                     color = Color(0xFFFFAB40),
                     fontWeight = FontWeight.Black,
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
                     text = if (isEnglish)
-                        "This site's SSL certificate could not be verified and the connection was cancelled for your security."
+                        "This site's SSL certificate could not be verified. Do you want to continue anyway?"
                     else
-                        "Bu sitenin SSL güvenlik sertifikası doğrulanamadığı için bağlantı güvenliğiniz adına engellendi.",
+                        "Bu sitenin SSL sertifikası doğrulanamadı. Yine de devam etmek istiyor musunuz?",
                     color = TextPrimary,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -1865,12 +1892,19 @@ private fun SslWarningDialog(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                ToolbarButton(
-                    text = if (isEnglish) "Back to Safety" else "Geri Dön (Güvenli)",
-                    highlight = true,
-                    modifier = Modifier.fillMaxWidth().focusRequester(closeFocus),
-                    onClick = onDismiss
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    ToolbarButton(
+                        text = if (isEnglish) "Go Back" else "Geri Dön",
+                        highlight = true,
+                        modifier = Modifier.weight(1f).focusRequester(closeFocus),
+                        onClick = onDismiss
+                    )
+                    ToolbarButton(
+                        text = if (isEnglish) "Continue" else "Devam Et",
+                        modifier = Modifier.weight(1f),
+                        onClick = onProceed
+                    )
+                }
             }
         }
     }
