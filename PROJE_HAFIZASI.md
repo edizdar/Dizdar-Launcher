@@ -1,5 +1,5 @@
 # PROJE HAFIZASI — Dizdar Launcher
-Son güncelleme: 2026-12-27 | Sürüm: v2.5.7 (versionCode 54) | Branch: main
+Son güncelleme: 2026-12-27 | Sürüm: v2.5.8 (versionCode 55) | Branch: main
 
 ## 1. Amaç
 Android TV, Google TV, Android Box ve mobil/tablet (Android 7.0–16) cihazlar için reklamsız, ultra hafif, güvenli, kumanda (D-pad) + dokunmatik uyumlu başlatıcı. Dahili kaldırılabilir TV Tarayıcısı, TV Dosya Yöneticisi, Özel DNS (DoT) yöneticisi, OLED/fotoğraf ekran koruyucu ve GitHub APK Mağazası içerir.
@@ -8,7 +8,7 @@ Android TV, Google TV, Android Box ve mobil/tablet (Android 7.0–16) cihazlar i
 - Teknoloji: Kotlin 2.3.20, Jetpack Compose (BOM 2026.03.01), AGP 9.0.1, Media3 ExoPlayer 1.5.1 (HLS + DASH), minSdk 24 / targetSdk 36, JDK 17.
 - Repo: `https://github.com/edizdar/Dizdar-Launcher` | Geliştirici: Erol Dizdar (`https://www.eroldizdar.tr`) | Lisans: MIT.
 - Derle & test: `.\gradlew.bat compileDebugKotlin compileDebugAndroidTestKotlin testDebugUnitTest lintDebug assembleDebug`
-- APK çıktısı: `app\build\outputs\apk\debug\DizdarLauncher-v2.5.7.apk` (dinamik `versionName`; release derlemelerinde R8 `isMinifyEnabled = true` + `isShrinkResources = true`)
+- APK çıktısı: `app\build\outputs\apk\debug\DizdarLauncher-v2.5.8.apk` (dinamik `versionName`; release derlemelerinde R8 `isMinifyEnabled = true` + `isShrinkResources = true`)
 - ADB yolu (PATH'te değil): `C:\Users\Dizdar\AppData\Local\Android\Sdk\platform-tools\adb.exe`
 - Test cihazı: Android Box (`KM1`, Android 10 / API 29), ağ üzerinden ADB.
 
@@ -37,7 +37,8 @@ Android TV, Google TV, Android Box ve mobil/tablet (Android 7.0–16) cihazlar i
 - Özel DNS (`WRITE_SECURE_SETTINGS`) root gerektirmez; yeni cihazlarda tek seferlik `adb shell pm grant com.example.tvlauncher android.permission.WRITE_SECURE_SETTINGS` gerekir.
 
 ## 5. Mevcut Durum
-- `v2.5.7` (`versionCode 54`) **2026-12-27** tarihinde GitHub Release ve Wiki olarak yayınlandı (`edizdar/Dizdar-Launcher`, tag `v2.5.7`).
+- `v2.5.8` (`versionCode 55`) **2026-12-27** tarihinde GitHub Release ve Wiki olarak yayınlandı (`edizdar/Dizdar-Launcher`, tag `v2.5.8`).
+- `v2.5.8` değişikliği: `UpdateChecker.kt` artık önce `raw.githubusercontent.com/edizdar/D-Store/main/catalog.json` tek CDN isteğini kullanır (BOM temizleme, 10 dk önbellek, saatlik 60 GitHub REST API sınırı ortadan kalktı); yedek REST API'de herhangi bir repo `HTTP 403`/`429` dönerse eksik liste yerine `Result.failure` döner.
 - Son düzeltmeler (`v2.5.5`–`v2.5.7`): `TvFileManagerActivity` odak kaybı ve resim önizleme `Back` dönüşü (`Dialog` + `restoreFocusNonce` + `LazyColumn` sol menü), aktif kategoriye odak girişi (`focusGroup` + `onEnter`), Grid kartlarından `"Seçenekler ⋮"` kaldırılması, uzun basma menüsü ve onay diyaloglarında `hasSeenFreshConfirmDown` `onPreviewKeyEvent` koruması.
 - Öne çıkanlar: güvenlik sıkılaştırma (PIN/CSRF/LAN-only HTTP & FTP, Zip-Bomb/Zip-Slip, Drive-by APK onayı), çoklu cihaz/ekran uyumu, tam TR/EN, ana ekrandan Google Arama → Dizdar Browser, özel klasörler/kategoriler, şeffaf gölgeli uygulama etiketleri, Ayarlar durum şeridi & Bluetooth kumanda pil %, R8 release küçültme (`isMinifyEnabled = true`, `isShrinkResources = true`), 21/21 birim testi.
 - Gizlilik uyumlu ekran görüntüleri: `screenshots/browser_1080p.png`, `screenshots/files_home.png`, `screenshots/google_search.png` (`.gitignore` ile yalnızca bunlar izlenir; `home.png` silindi).

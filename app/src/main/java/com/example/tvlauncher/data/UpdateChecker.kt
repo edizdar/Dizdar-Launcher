@@ -46,6 +46,7 @@ object UpdateChecker {
     const val MEDIA_VIEWER_REPO = "edizdar/MediaViewer"
     const val MEDIA_VIEWER_PACKAGE = "com.eroldizdar.mediaviewer"
     const val DIZDAR_STORE_VIRTUAL_PACKAGE = "com.example.tvlauncher.internal.store"
+    const val DSTORE_CATALOG_URL = "https://raw.githubusercontent.com/edizdar/D-Store/main/catalog.json"
     const val APK_UPDATES_DIR = "apk_updates"
 
     private const val STORE_CACHE_TTL_MS = 10 * 60_000L
@@ -53,6 +54,17 @@ object UpdateChecker {
 
     private val isDownloadingApk = AtomicBoolean(false)
     private val githubRequestSemaphore = Semaphore(3)
+
+    internal data class CatalogEntry(
+        val app: GitHubApkApp,
+        val releaseNotes: String,
+        val htmlUrl: String
+    )
+
+    @Volatile
+    private var cachedCatalogEntries: List<CatalogEntry>? = null
+    @Volatile
+    private var cachedCatalogTimestamp = 0L
 
     @Volatile
     private var cachedDeveloperApps: List<GitHubApkApp>? = null
@@ -87,7 +99,94 @@ object UpdateChecker {
         return preferred ?: fallback
     }
 
+    internal fun parseCatalogJson(rawBody: String): List<CatalogEntry> {
+        val cleanBody = rawBody.removePrefix("\uFEFF").trim()
+        if (cleanBody.isEmpty()) return emptyList()
+        val root = JSONObject(cleanBody)
+        val appsArray = root.optJSONArray("apps") ?: return emptyList()
+        val entries = mutableListOf<CatalogEntry>()
+        for (i in 0 until appsArray.length()) {
+            val obj = appsArray.optJSONObject(i) ?: continue
+            val repoName = obj.optString("repoName", "").trim()
+            if (repoName.isBlank()) continue
+            val displayName = obj.optString("displayName", "").ifBlank {
+                repoName.replace("-", " ").replace("_", " ")
+            }
+            val desc = obj.optString("description", "").let { if (it == "null") "" else it }
+            val versionTag = obj.optString("versionTag", "latest").ifBlank { "latest" }
+            val releaseNotes = obj.optString("releaseNotes", "").let { if (it == "null") "" else it }
+            val htmlUrl = obj.optString("htmlUrl", "").ifBlank {
+                "https://github.com/edizdar/$repoName/releases"
+            }
+            val primaryApk = obj.optJSONObject("primaryApk")
+            val apkName = primaryApk?.optString("name", "")?.trim().orEmpty()
+            val apkUrl = primaryApk?.optString("url", "")?.trim().orEmpty()
+            val sizeBytes = primaryApk?.optLong("size", 0L) ?: 0L
+            if (apkUrl.isBlank()) continue
+            entries.add(
+                CatalogEntry(
+                    app = GitHubApkApp(
+                        repoName = repoName,
+                        displayName = displayName,
+                        description = desc,
+                        versionTag = versionTag,
+                        apkName = apkName.ifBlank { "$repoName.apk" },
+                        apkUrl = apkUrl,
+                        sizeBytes = sizeBytes
+                    ),
+                    releaseNotes = releaseNotes,
+                    htmlUrl = htmlUrl
+                )
+            )
+        }
+        return entries
+    }
+
+    private fun fetchCatalogEntries(forceRefresh: Boolean = false): List<CatalogEntry>? {
+        val now = System.currentTimeMillis()
+        val cached = cachedCatalogEntries
+        if (!forceRefresh && cached != null && (now - cachedCatalogTimestamp) < STORE_CACHE_TTL_MS) {
+            return cached
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(DSTORE_CATALOG_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 8000
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "DizdarLauncher")
+            }
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val parsed = parseCatalogJson(body)
+            if (parsed.isNotEmpty()) {
+                cachedCatalogEntries = parsed
+                cachedCatalogTimestamp = System.currentTimeMillis()
+                parsed
+            } else {
+                null
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     suspend fun fetchLatestReleaseApk(githubRepo: String, isEnglish: Boolean): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val owner = githubRepo.substringBefore('/', "")
+        val repoName = githubRepo.substringAfter('/', "")
+        if (owner.equals("edizdar", ignoreCase = true) && repoName.isNotBlank()) {
+            val catalogEntry = fetchCatalogEntries(forceRefresh = false)
+                ?.firstOrNull { it.app.repoName.equals(repoName, ignoreCase = true) }
+            if (catalogEntry != null && catalogEntry.app.apkUrl.isNotBlank()) {
+                return@withContext Result.success(catalogEntry.app.versionTag to catalogEntry.app.apkUrl)
+            }
+        }
+
         var conn: HttpURLConnection? = null
         try {
             val apiUrl = "https://api.github.com/repos/$githubRepo/releases/latest"
@@ -130,6 +229,17 @@ object UpdateChecker {
         val cached = cachedDeveloperApps
         if (!forceRefresh && cached != null && (now - cachedDeveloperAppsTimestamp) < STORE_CACHE_TTL_MS) {
             return@withContext Result.success(cached)
+        }
+
+        // Primary path: single CDN request to D-Store catalog.json (no 60 req/hr GitHub API limit)
+        if (username.equals("edizdar", ignoreCase = true)) {
+            val catalogEntries = fetchCatalogEntries(forceRefresh = forceRefresh)
+            if (!catalogEntries.isNullOrEmpty()) {
+                val catalogApps = catalogEntries.map { it.app }
+                cachedDeveloperApps = catalogApps
+                cachedDeveloperAppsTimestamp = System.currentTimeMillis()
+                return@withContext Result.success(catalogApps)
+            }
         }
 
         var listConn: HttpURLConnection? = null
@@ -214,14 +324,12 @@ object UpdateChecker {
                 }.awaitAll().filterNotNull()
             }
 
-            if (found.isNotEmpty() || !rateLimited.get()) {
-                cachedDeveloperApps = found
-                cachedDeveloperAppsTimestamp = System.currentTimeMillis()
-            }
-            if (found.isEmpty() && rateLimited.get()) {
+            if (rateLimited.get()) {
                 val msg = if (isEnglish) "GitHub API rate limit reached. Try again later." else "GitHub API saatlik istek sınırına ulaşıldı. Daha sonra tekrar deneyin."
                 return@withContext Result.failure(IllegalStateException(msg))
             }
+            cachedDeveloperApps = found
+            cachedDeveloperAppsTimestamp = System.currentTimeMillis()
             Result.success(found)
         } catch (ce: CancellationException) {
             throw ce
@@ -243,6 +351,25 @@ object UpdateChecker {
     }
 
     suspend fun checkLatestRelease(context: Context, isEnglish: Boolean): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
+        val repoName = GITHUB_REPO.substringAfter('/', "")
+        val catalogEntry = fetchCatalogEntries(forceRefresh = false)
+            ?.firstOrNull { it.app.repoName.equals(repoName, ignoreCase = true) }
+        if (catalogEntry != null) {
+            val currentVersion = getCurrentVersionName(context)
+            val extractedVersion = extractSemver(catalogEntry.app.versionTag)
+            val remoteVersion = extractedVersion.ifBlank { currentVersion }
+            val isNewer = compareVersions(remoteVersion, currentVersion) > 0
+            return@withContext Result.success(
+                ReleaseInfo(
+                    versionName = remoteVersion,
+                    releaseNotes = catalogEntry.releaseNotes.take(300),
+                    apkDownloadUrl = catalogEntry.app.apkUrl.ifBlank { null },
+                    htmlUrl = catalogEntry.htmlUrl,
+                    isUpdateAvailable = isNewer
+                )
+            )
+        }
+
         var conn: HttpURLConnection? = null
         try {
             val apiUrl = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
